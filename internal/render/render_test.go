@@ -36,7 +36,7 @@ func TestFiles(t *testing.T) {
 				"sleep 1",
 			}},
 			{"/etc/nftables.conf", []string{
-				"table inet fairtail {",
+				"table inet fairtail\ndelete table inet fairtail\n\ntable inet fairtail {",
 				"hook input priority filter; policy drop;",
 				`iifname "lo" accept`,
 				"ct state established,related accept",
@@ -76,6 +76,9 @@ func TestFiles(t *testing.T) {
 			t.Error(files[0])
 		}
 		firewall := files[2].Content
+		if !strings.HasSuffix(firewall, "    include \"/etc/nftables.d/*.nft\"\n}\n") {
+			t.Error(firewall)
+		}
 		if len(ports) == 0 && strings.Contains(firewall, "tcp dport") || len(ports) > 0 && !strings.Contains(firewall, "tcp dport { 80, 443 } accept") {
 			t.Error(firewall)
 		}

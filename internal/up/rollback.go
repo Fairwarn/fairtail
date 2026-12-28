@@ -113,12 +113,32 @@ trap 'rm -f -- "$tmp"' EXIT
 install -m 0644 "$1" "$tmp"
 mv -fT -- "$tmp" "$2"`
 
+const prepareDropIns = `[ -d "$1" ] || install -d -m 0755 -o root -g root "$1"
+tmp=$(mktemp -- "$1/.fairtail.XXXXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+cat >"$tmp" <<'EOF'
+# Fairtail manages this file. Put custom rules in a separate file such as 10-local.nft.
+# Each .nft file loads inside table inet fairtail. For example:
+# chain input {
+#     ip saddr 192.0.2.1 drop
+# }
+# fairtail check still requires default-deny input and forward policies
+# and checks public listeners against the declared ports.
+EOF
+chmod 0644 "$tmp"
+mv -fT -- "$tmp" "$1/00-fairtail-readme.nft"`
+
 func (b *bootstrap) lockdown(ctx context.Context) error {
 	files, err := render.Lockdown(b.config)
 	if err != nil {
 		return b.rollbackError(err)
 	}
 	for _, file := range files {
+		if file.Path == "/etc/nftables.conf" {
+			if err := b.host.guarded(ctx, b.stage, "sh", "-ec", prepareDropIns, "sh", "/etc/nftables.d"); err != nil {
+				return b.rollbackError(fmt.Errorf("prepare /etc/nftables.d: %w", err))
+			}
+		}
 		staged := render.File{Path: b.stage + "/new-" + path.Base(file.Path), Content: file.Content}
 		if err := b.host.write(ctx, staged, 0600); err != nil {
 			return b.rollbackError(err)

@@ -138,6 +138,12 @@ Allow loopback, established and related traffic, traffic on `tailscale0`,
 link-local DHCPv6 replies to UDP port 546, ICMPv4, ICMPv6 and the requested
 public TCP ports. Drop forwarded traffic and accept outbound traffic.
 
+Include `/etc/nftables.d/*.nft` inside `table inet fairtail` after the base
+chains. Put custom chains, sets or additional rules in separate files.
+Fairtail manages only `00-fairtail-readme.nft` in that directory. Validate
+the full configuration before atomically replacing the table. Rollback
+restores the previous table and leaves custom files in place.
+
 ### `fairtail check <user@tailscale-host>`
 
 Connect over SSH via Tailscale and perform a read-only audit.

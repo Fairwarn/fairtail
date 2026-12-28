@@ -261,7 +261,10 @@ func TestBootstrap(t *testing.T) {
 				"secret "+secretPath, join, removeSecret, "tailscale ip -4", "dial 2 ops@"+ip, "2 "+probe, "close 2",
 				snapshot, "write "+rollbackDir+"/restore.sh", arm+" --on-active=75s", checkTimer,
 				"new-00-fairtail.conf", testSSH, "new-wait-for-tailscale.conf", "systemctl daemon-reload",
-				"new-nftables.conf", checkNFT, applyNFT, "enable nftables.service")
+				prepareDropIns+" sh /etc/nftables.d", "new-nftables.conf", checkNFT, applyNFT, "enable nftables.service")
+			if !strings.Contains(m.writes[rollbackDir+"/new-nftables.conf"], `include "/etc/nftables.d/*.nft"`) {
+				t.Fatal("missing nftables drop-in include")
+			}
 			if mode == "socket" {
 				m.sequence("sudo -n -- id -u", "sh ubuntu noble", applyNFT, "disable --now ssh.socket", "enable ssh.service", "restart ssh.service", "dial 3")
 			} else {
