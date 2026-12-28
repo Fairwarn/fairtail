@@ -321,3 +321,21 @@ func TestSSHBootStates(t *testing.T) {
 		}
 	}
 }
+
+func TestPreflightWithoutNFT(t *testing.T) {
+	f := healthy(t)
+	f.output["sh -c test -x /usr/sbin/nft || echo missing"] = "missing\n"
+	delete(f.output, nft)
+	err := Preflight(func(args ...string) (string, error) {
+		result, err := f.Run(t.Context(), args...)
+		return result.Stdout, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{ufwCheck, active + "firewalld.service", mainConfig, sshDefaultsCheck, failed} {
+		if !slices.Contains(f.calls, cmd) {
+			t.Errorf("skipped %q", cmd)
+		}
+	}
+}

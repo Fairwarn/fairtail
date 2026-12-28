@@ -150,7 +150,7 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 		return fmt.Errorf("%w: %s", ErrUsage, b.diagnostic(err))
 	}
 	b.host = remote{runner: r, sudo: b.SSH.User != "root"}
-	read := func(args ...string) (string, error) { return b.host.read(ctx, args...) }
+	read := b.host.reader(ctx)
 	uid, err := read("id", "-u")
 	if err != nil || strings.TrimSpace(uid) != "0" {
 		return errors.New("root or passwordless sudo required")
@@ -266,6 +266,10 @@ func closeRunner(r sshclient.Runner) {
 	if c, ok := r.(io.Closer); ok {
 		c.Close()
 	}
+}
+
+func (r remote) reader(ctx context.Context) osprofile.Read {
+	return func(args ...string) (string, error) { return r.read(ctx, args...) }
 }
 
 // Never copy remote output, argv or transport errors into diagnostics.

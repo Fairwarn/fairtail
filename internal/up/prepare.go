@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Fairwarn/fairtail/internal/check"
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"github.com/Fairwarn/fairtail/internal/validate"
@@ -48,6 +49,9 @@ func (b *bootstrap) installPackages(ctx context.Context, script string, args ...
 func (b *bootstrap) prepare(ctx context.Context) error {
 	if err := b.installPackages(ctx, packages); err != nil {
 		return fmt.Errorf("install baseline packages: %w", err)
+	}
+	if err := check.VerifyNFT(b.host.reader(ctx)); err != nil {
+		return errors.New(b.diagnostic(err))
 	}
 	if err := b.host.run(ctx, "sh", "-ec", account, "sh", b.User); err != nil {
 		return fmt.Errorf("set up user and authorized keys: %w", err)
