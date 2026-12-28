@@ -36,6 +36,7 @@ var ErrUsage = errors.New("cannot start bootstrap")
 type Options struct {
 	SSH                                  sshclient.Config
 	User, Pubkey, Tag, Admin, TestSource string
+	ProofIdentity                        string // Candidate private key for an automatically selected public key.
 	AuthKeyFile, TailscaleKnownHosts     string
 	AllowPublicTCP                       []string
 	Rollback, PackageTimeout             time.Duration
@@ -88,6 +89,9 @@ func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
 	}
 	if err := progress.Header(connect + b.User + "@" + b.config.IP); err != nil {
 		return err
+	}
+	if b.Tag == "" {
+		return progress.Note("Joined as a personal Tailscale device. Key expiry applies by default. Disable it in Tailscale or rerun with --tag and use fairtail acl snippet.")
 	}
 	if err := progress.FileHeader("Tailscale ACL snippet"); err != nil {
 		return err
@@ -142,6 +146,22 @@ func (b *bootstrap) validate() error {
 		return errors.New("supply one non-empty Tailscale key via --auth-key-file or FAIRTAIL_TS_AUTHKEY")
 	}
 	return nil
+}
+
+func matchesIdentity(path string, want ssh.PublicKey) bool {
+	if path == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	signer, err := ssh.ParsePrivateKey(data)
+	return err == nil && bytes.Equal(signer.PublicKey().Marshal(), want.Marshal())
 }
 
 // A password can bootstrap the host but cannot authenticate either proof.
@@ -199,8 +219,19 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if b.SSH.PromptPassword != nil && !hasProofKey(ctx, b.SSH, proofKey) {
-		return fmt.Errorf("%w: SSH proofs require the key matching --pubkey in --identity or SSH_AUTH_SOCK", ErrUsage)
+	proofSSH := b.SSH
+	if b.ProofIdentity != "" || b.SSH.PromptPassword != nil {
+		// Prefer the agent over opening an implicit private key. A generated
+		// proof key can differ from the explicit login identity.
+		if !hasProofKey(ctx, proofSSH, proofKey) {
+			if !matchesIdentity(b.ProofIdentity, proofKey) {
+				return fmt.Errorf("%w: SSH proofs require the key matching --pubkey in --identity or SSH_AUTH_SOCK", ErrUsage)
+			}
+			proofSSH.IdentityFile = b.ProofIdentity
+			if b.SSH.IdentityFile == "" {
+				b.SSH.IdentityFile = b.ProofIdentity
+			}
+		}
 	}
 	r, err := b.dial(ctx, b.SSH)
 	if err != nil {
@@ -225,7 +256,7 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	if err := check.Preflight(read); err != nil {
 		return errors.New(b.diagnostic(err))
 	}
-	b.tailSSH = b.SSH
+	b.tailSSH = proofSSH
 	b.tailSSH.TrustUnknownHost = nil
 	b.tailSSH.PromptPassword = nil
 	b.tailSSH.User = b.User

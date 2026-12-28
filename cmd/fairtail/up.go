@@ -110,9 +110,23 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	promptCtx, cancel := context.WithTimeout(ctx, opts.SSH.DialTimeout)
+	defer cancel()
+	if opts.Pubkey == "" {
+		opts.Pubkey, err = findPublicKey(opts.SSH.IdentityFile)
+		generate := tty && errors.Is(err, errNoPublicKey)
+		if generate {
+			opts.Pubkey, err = offerKey(promptCtx, stderr)
+		}
+		if err != nil {
+			return fail(err.Error())
+		}
+		if generate || opts.SSH.IdentityFile == "" {
+			opts.ProofIdentity = strings.TrimSuffix(opts.Pubkey, ".pub")
+		}
+		fmt.Fprintf(stderr, "Using SSH public key %q\n", opts.Pubkey)
+	}
 	if tty {
-		promptCtx, cancel := context.WithTimeout(ctx, opts.SSH.DialTimeout)
-		defer cancel()
 		if knownHosts == "" {
 			opts.SSH.TrustUnknownHost = func(hostname string, _ net.Addr, key ssh.PublicKey) (bool, error) {
 				fmt.Fprintf(stderr, "Verify the %s host key for %s independently: %s\nTrust and save to known_hosts? [y/N]: ", key.Type(), hostname, ssh.FingerprintSHA256(key))

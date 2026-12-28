@@ -22,7 +22,7 @@ func TestInputs(t *testing.T) {
 			[]string{"_", "ops_2-x", strings.Repeat("a", 32)},
 			[]string{"root", "Root", "2ops", "-ops", strings.Repeat("a", 33)}},
 		{"tag", Tag,
-			[]string{"tag:0", "tag:a-b", "tag:" + strings.Repeat("a", 63)},
+			[]string{"", "tag:0", "tag:a-b", "tag:" + strings.Repeat("a", 63)},
 			[]string{"tag:", "ops", "tag:-a", "tag:Ops", "tag:a_b", "tag:" + strings.Repeat("a", 64)}},
 		{"admin", Admin,
 			[]string{"autogroup:admin", "group:ops-team", "ops+team@example.org"},
@@ -38,7 +38,10 @@ func TestInputs(t *testing.T) {
 				t.Errorf("%s rejected %q: %v", tc.name, s, err)
 			}
 		}
-		for _, s := range append(tc.bad, "", "ops;id", "ops$(id)", "ops\n", "ops user", "ops'", "ops\"") {
+		if tc.name != "tag" {
+			tc.bad = append(tc.bad, "")
+		}
+		for _, s := range append(tc.bad, "ops;id", "ops$(id)", "ops\n", "ops user", "ops'", "ops\"") {
 			if tc.check(s) == nil {
 				t.Errorf("%s accepted %q", tc.name, s)
 			}

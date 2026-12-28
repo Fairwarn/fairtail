@@ -597,7 +597,7 @@ func testProofIdentity(t *testing.T) (string, string) {
 }
 
 func TestProofKeySources(t *testing.T) {
-	for _, name := range []string{"empty agent", "wrong identity", "matching agent"} {
+	for _, name := range []string{"empty agent", "wrong identity", "matching agent", "sibling fallback"} {
 		t.Run(name, func(t *testing.T) {
 			m := newHost(t)
 			m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
@@ -612,6 +612,9 @@ func TestProofKeySources(t *testing.T) {
 				defer listener.Close()
 				t.Setenv("SSH_AUTH_SOCK", socket)
 				ring := agent.NewKeyring()
+				if name == "sibling fallback" {
+					m.opts.ProofIdentity, m.opts.Pubkey = testProofIdentity(t)
+				}
 				if name == "matching agent" {
 					pub, key, err := ed25519.GenerateKey(nil)
 					if err != nil {
@@ -625,6 +628,14 @@ func TestProofKeySources(t *testing.T) {
 						t.Fatal(err)
 					}
 					m.opts.Pubkey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
+					block, err := ssh.MarshalPrivateKey(key, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					m.opts.ProofIdentity = filepath.Join(t.TempDir(), "id")
+					if err := os.WriteFile(m.opts.ProofIdentity, pem.EncodeToMemory(block), 0600); err != nil {
+						t.Fatal(err)
+					}
 				}
 				go func() {
 					conn, err := listener.Accept()
@@ -637,8 +648,15 @@ func TestProofKeySources(t *testing.T) {
 			} else {
 				m.opts.SSH.IdentityFile, _ = testProofIdentity(t)
 			}
-			if name == "matching agent" {
+			if name == "matching agent" || name == "sibling fallback" {
 				m.run("")
+				want := ""
+				if name == "sibling fallback" {
+					want = m.opts.ProofIdentity
+				}
+				if m.dials[1].IdentityFile != want {
+					t.Fatalf("proof identity = %q, want %q", m.dials[1].IdentityFile, want)
+				}
 				return
 			}
 			m.run("SSH proofs require")
@@ -646,5 +664,40 @@ func TestProofKeySources(t *testing.T) {
 				t.Fatal("connected without matching proof key")
 			}
 		})
+	}
+}
+
+func TestPersonalDevice(t *testing.T) {
+	m := newHost(t)
+	m.opts.Tag = ""
+	out := m.run("")
+	m.sequence("tailscale up --auth-key=file:" + secretPath)
+	m.forbid("--advertise-tags")
+	if !strings.Contains(out, "personal Tailscale device") || strings.Contains(out, "Tailscale ACL snippet") {
+		t.Fatal(out)
+	}
+}
+
+func TestDefaultProofIdentity(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	for _, explicit := range []bool{false, true} {
+		m := newHost(t)
+		m.opts.SSH.IdentityFile = ""
+		m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
+		m.opts.ProofIdentity, m.opts.Pubkey = testProofIdentity(t)
+		login := m.opts.ProofIdentity
+		if explicit {
+			login, _ = testProofIdentity(t)
+			m.opts.SSH.IdentityFile = login
+		}
+		m.run("")
+		if len(m.dials) != 3 || m.dials[0].IdentityFile != login {
+			t.Fatal(m.dials)
+		}
+		for _, cfg := range m.dials[1:] {
+			if cfg.IdentityFile != m.opts.ProofIdentity {
+				t.Fatal(cfg.IdentityFile)
+			}
+		}
 	}
 }

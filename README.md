@@ -26,7 +26,7 @@ All four commands are available in `v0.1.0` and verified end to end on Debian 13
 | `fairtail up` | Available now | Set up the VPS and verify SSH access twice. |
 | `fairtail check` | Available now | Audit the server over Tailscale without changing it. |
 
-`plan` and `acl snippet` run offline. [Build Fairtail](#build-from-source), then point `--pubkey` at your SSH public key.
+`plan` and `acl snippet` run offline. [Build Fairtail](#build-from-source), then try `./fairtail plan --user ops` for a personal device. Pass `--tag tag:web` to include an ACL snippet.
 This preview allows SSH for `ops` and public traffic on TCP port 443.
 
 ```sh
@@ -93,7 +93,9 @@ Pass `--json` to print the report to stdout for scripts. The exit code is 0 when
 ## How `fairtail up` stays lockout-safe
 
 Start with a fresh supported host, root or passwordless sudo, and a working `nft list ruleset`. Disable conflicting firewall managers before running Fairtail. The new user gets passwordless sudo.
-Review the policy with `plan` and make sure your tailnet permits SSH to the tag before joining.
+Review the policy with `plan` and make sure your tailnet permits SSH before joining. Without `--tag`, use an untagged auth key for a personal device. Key expiry applies by default.
+
+Without `--pubkey`, both commands check `<identity>.pub` if you passed `--identity`, then `~/.ssh/id_ed25519.pub` and `~/.ssh/id_rsa.pub`. On a terminal, `up` offers to create an Ed25519 keypair if none is found. For an auto-selected key without `--identity`, `up` checks your agent first, then tries the matching unencrypted private key beside the public key.
 
 ```sh
 ./fairtail up root@example.org --user ops --pubkey ~/.ssh/id_ed25519.pub \
@@ -101,9 +103,9 @@ Review the policy with `plan` and make sure your tailnet permits SSH to the tag 
   --auth-key-file ./join.key
 ```
 
-Use a single-use, tag-scoped key. `--auth-key-file` takes precedence over `FAIRTAIL_TS_AUTHKEY`. Never pass the key on the command line.
+Use a single-use auth key scoped to the tag for this example. `--auth-key-file` takes precedence over `FAIRTAIL_TS_AUTHKEY`. Never pass the key on the command line.
 
-On a terminal, Fairtail asks before saving an unknown host key to `~/.ssh/known_hosts`. Verify the fingerprint independently. Pass `--known-hosts` (alias `--initial-host-key-file`) to require an existing entry in a specific file. If key authentication fails, only the initial connection can prompt once for a password. Both SSH proofs require the key matching `--pubkey` in `--identity` or your SSH agent.
+On a terminal, Fairtail asks before saving an unknown host key to `~/.ssh/known_hosts`. Verify the fingerprint independently. Pass `--known-hosts` (alias `--initial-host-key-file`) to require an existing entry in a specific file. If key authentication fails, only the initial connection can prompt once for a password. Both SSH proofs require the private key matching the installed public key.
 
 Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
 
