@@ -16,10 +16,10 @@ import (
 
 const usage = `Usage: fairtail [--help | --version | version]
 
-  fairtail plan --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
+  fairtail plan --user NAME [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
-                [--port N]
-  fairtail up USER@HOST --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
+                [--identity FILE] [--port N]
+  fairtail up USER@HOST --user NAME [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
               [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--auth-key-file FILE]
               [--identity FILE] [--known-hosts FILE] [--tailscale-known-hosts FILE]
               [--port N] [--timeout DURATION] [--rollback DURATION]
@@ -74,7 +74,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fairtail", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	var tag, admin, key, testSrc string
+	var tag, admin, key, identity, testSrc string
 	var port int
 	placeholder := true
 	var config render.Config
@@ -85,6 +85,7 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 		admin = "group:ops"
 		flags.StringVar(&config.User, "user", "", "non-root username")
 		flags.StringVar(&config.IP, "tailscale-ip", "100.64.0.10", "Tailscale IPv4 address")
+		flags.StringVar(&identity, "identity", "", "look for FILE.pub first")
 		flags.StringVar(&key, "pubkey", "", "public key or file")
 		flags.Func("allow-public-tcp", "public TCP ports", func(s string) error {
 			ports = append(ports, s)
@@ -108,6 +109,9 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	}
 	if port < 1 || port > 65535 {
 		return fail(errors.New("--port must be between 1 and 65535"))
+	}
+	if !plan && tag == "" {
+		return fail(errors.New("acl snippet requires --tag"))
 	}
 	if err := validate.Tag(tag); err != nil {
 		return fail(err)
@@ -148,6 +152,13 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 		if slices.Contains(config.Ports, port) {
 			return fail(errors.New("--allow-public-tcp cannot include the SSH port"))
 		}
+		if key == "" {
+			key, err = findPublicKey(identity)
+			if err != nil {
+				return fail(err)
+			}
+			fmt.Fprintf(stderr, "Using SSH public key %q\n", key)
+		}
 		if err := validate.PublicKey(key); err != nil {
 			return fail(err)
 		}
@@ -171,6 +182,12 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 			if _, err := fmt.Fprint(stdout, file.Content); err != nil {
 				return fail(err)
 			}
+		}
+		if tag == "" {
+			if err := output.Note("--tag omitted. Join as a personal tailnet device. Pass --tag tag:vps for an ACL-isolated node and an ACL snippet."); err != nil {
+				return fail(err)
+			}
+			return 0
 		}
 		if err := output.FileHeader("Tailscale ACL snippet"); err != nil {
 			return fail(err)

@@ -30,7 +30,7 @@ func Username(s string) error {
 }
 
 func Tag(s string) error {
-	if !tag.MatchString(s) {
+	if s != "" && !tag.MatchString(s) {
 		return errors.New("--tag must be tag: followed by a lowercase tag name")
 	}
 	return nil

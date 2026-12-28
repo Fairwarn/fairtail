@@ -36,6 +36,7 @@ var ErrUsage = errors.New("cannot start bootstrap")
 type Options struct {
 	SSH                                  sshclient.Config
 	User, Pubkey, Tag, Admin, TestSource string
+	ProofIdentity                        string // Candidate private key for an automatically selected public key.
 	AuthKeyFile, TailscaleKnownHosts     string
 	AllowPublicTCP                       []string
 	Rollback, PackageTimeout             time.Duration
@@ -89,6 +90,9 @@ func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
 	if err := progress.Header(connect + b.User + "@" + b.config.IP); err != nil {
 		return err
 	}
+	if b.Tag == "" {
+		return progress.Note("Joined without --tag. Manage tags and check key expiry in Tailscale. Personal devices normally have key expiry enabled.")
+	}
 	if err := progress.FileHeader("Tailscale ACL snippet"); err != nil {
 		return err
 	}
@@ -96,7 +100,22 @@ func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
 	return err
 }
 
+// ValidateBeforeGeneration checks the other inputs before creating local files.
+func (opts Options) ValidateBeforeGeneration() error {
+	b := bootstrap{Options: opts}
+	return b.validateInputs()
+}
+
 func (b *bootstrap) validate() error {
+	if err := b.validateInputs(); err != nil {
+		return err
+	}
+	key, err := validate.LoadPublicKey(b.Pubkey)
+	b.key = key
+	return err
+}
+
+func (b *bootstrap) validateInputs() error {
 	if b.Rollback < 15*time.Second {
 		return errors.New("--rollback must be at least 15s")
 	}
@@ -121,10 +140,6 @@ func (b *bootstrap) validate() error {
 	if slices.Contains(b.config.Ports, b.SSH.Port) {
 		return errors.New("--allow-public-tcp cannot include the SSH port")
 	}
-	b.key, err = validate.LoadPublicKey(b.Pubkey)
-	if err != nil {
-		return err
-	}
 	b.acl, err = render.ACL(b.Tag, b.Admin, b.TestSource, b.SSH.Port)
 	if err != nil {
 		return err
@@ -140,6 +155,27 @@ func (b *bootstrap) validate() error {
 	}
 	if b.secret == "" || strings.IndexFunc(b.secret, unicode.IsSpace) >= 0 || strings.ContainsRune(b.secret, 0) {
 		return errors.New("supply one non-empty Tailscale key via --auth-key-file or FAIRTAIL_TS_AUTHKEY")
+	}
+	return nil
+}
+
+func checkProofIdentity(path string, want ssh.PublicKey) error {
+	missing := fmt.Errorf("%w: SSH proofs require the key matching --pubkey in --identity or SSH_AUTH_SOCK", ErrUsage)
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return missing
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return missing
+	}
+	signer, err := ssh.ParsePrivateKey(data)
+	var encrypted *ssh.PassphraseMissingError
+	if errors.As(err, &encrypted) {
+		return fmt.Errorf("%w: %q is passphrase-protected. Load it with ssh-add before retrying", ErrUsage, path)
+	}
+	if err != nil || !bytes.Equal(signer.PublicKey().Marshal(), want.Marshal()) {
+		return missing
 	}
 	return nil
 }
@@ -199,8 +235,19 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if b.SSH.PromptPassword != nil && !hasProofKey(ctx, b.SSH, proofKey) {
-		return fmt.Errorf("%w: SSH proofs require the key matching --pubkey in --identity or SSH_AUTH_SOCK", ErrUsage)
+	proofSSH := b.SSH
+	if b.ProofIdentity != "" || b.SSH.PromptPassword != nil {
+		// Prefer the agent over opening an implicit private key. An auto-selected
+		// proof key can differ from the explicit login identity.
+		if !hasProofKey(ctx, proofSSH, proofKey) {
+			if err := checkProofIdentity(b.ProofIdentity, proofKey); err != nil {
+				return err
+			}
+			proofSSH.IdentityFile = b.ProofIdentity
+			if b.SSH.IdentityFile == "" {
+				b.SSH.IdentityFile = b.ProofIdentity
+			}
+		}
 	}
 	r, err := b.dial(ctx, b.SSH)
 	if err != nil {
@@ -225,7 +272,7 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	if err := check.Preflight(read); err != nil {
 		return errors.New(b.diagnostic(err))
 	}
-	b.tailSSH = b.SSH
+	b.tailSSH = proofSSH
 	b.tailSSH.TrustUnknownHost = nil
 	b.tailSSH.PromptPassword = nil
 	b.tailSSH.User = b.User

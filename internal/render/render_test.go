@@ -100,3 +100,9 @@ func TestACL(t *testing.T) {
 		t.Fatal(got, err)
 	}
 }
+
+func TestNoTagNoACL(t *testing.T) {
+	if acl, err := ACL("", "group:ops", "group:ops", 22); err != nil || acl != "" {
+		t.Fatal(acl, err)
+	}
+}

@@ -140,7 +140,11 @@ func (b *bootstrap) authenticate(ctx context.Context) (err error) {
 		return errors.New("could not install temporary Tailscale key")
 	}
 	wrote = true
-	if err := b.host.run(ctx, "tailscale", "up", "--auth-key=file:"+secretPath, "--advertise-tags="+b.Tag); err != nil {
+	args := []string{"tailscale", "up", "--auth-key=file:" + secretPath}
+	if b.Tag != "" {
+		args = append(args, "--advertise-tags="+b.Tag)
+	}
+	if err := b.host.run(ctx, args...); err != nil {
 		return errors.New("tailscale up failed")
 	}
 	return nil

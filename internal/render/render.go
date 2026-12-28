@@ -70,6 +70,9 @@ func build(config Config, targets []target) ([]File, error) {
 }
 
 func ACL(tag, admin, testSrc string, port int) (string, error) {
+	if tag == "" {
+		return "", nil
+	}
 	if port == 0 {
 		port = 22
 	}
