@@ -70,6 +70,38 @@ Replace `ops@example.org` with an admin's email address.
 
 `plan` and `acl snippet` allow SSH port 22 by default. Pass the `--port` you intend to give `fairtail up` to preview the snippet for a host that listens elsewhere.
 
+## Reuse a host profile
+
+Save these settings in `fairtail.toml`. Fairtail reads the file only when you pass `--config`.
+
+```toml
+user = "ops"
+pubkey = "~/.ssh/id_ed25519.pub"
+tag = "tag:web"
+admin = "group:ops"
+port = 22
+allow_public_tcp = [80, 443] # public web traffic
+identity = "~/.ssh/id_ed25519"
+known_hosts = "~/.ssh/known_hosts"
+auth_key_env = "FAIRTAIL_TS_AUTHKEY"
+```
+
+```sh
+./fairtail plan --config fairtail.toml --out-dir ./review
+./fairtail up root@example.org --config fairtail.toml
+./fairtail check ops@100.64.0.12 --config fairtail.toml
+```
+
+Explicit flags override the profile. Passing `--allow-public-tcp` replaces the whole list.
+`check` uses the SSH port, public ports, identity and known hosts to audit the host.
+Setting `known_hosts` requires a verified host key. For file-based login, use
+`auth_key_file = "~/private/join-key"` instead of `auth_key_env`. Keep the secret outside Git.
+Profiles accept one assignment per line up to 64 KiB. Unknown keys, duplicate keys and inline `auth_key` fail.
+
+`--out-dir` writes the six rendered files and, for tagged hosts, `acl-snippet.hujson`.
+It prints each path and replaces matching regular files. Use a fresh directory to keep previous edits.
+The preview uses `100.64.0.10` unless you supply `--tailscale-ip`. `up` renders its own files.
+
 ## Audit a host
 
 Connect to a Tailscale address or name with a verified SSH host key in `~/.ssh/known_hosts`.

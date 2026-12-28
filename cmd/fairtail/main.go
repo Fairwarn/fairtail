@@ -16,10 +16,10 @@ import (
 
 const usage = `Usage: fairtail [--help | --version | version]
 
-  fairtail plan --user NAME [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
+  fairtail plan [--config FILE] [--out-dir DIR] [--user NAME] [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
                 [--identity FILE] [--port N]
-  fairtail up USER@HOST [--user NAME] [--yes] [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
+  fairtail up USER@HOST [--config FILE] [--user NAME] [--yes] [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
               [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--auth-key-file FILE]
               [--identity FILE] [--known-hosts FILE] [--tailscale-known-hosts FILE]
               [--port N] [--timeout DURATION] [--rollback DURATION]
@@ -27,7 +27,7 @@ const usage = `Usage: fairtail [--help | --version | version]
               The admin defaults to ops. Use browser login at a terminal.
               --yes or non-terminal input requires --auth-key-file or FAIRTAIL_TS_AUTHKEY
               (override the variable name with --auth-key-env NAME).
-  fairtail check USER@HOST [--identity FILE] [--known-hosts FILE] [--port N]
+  fairtail check USER@HOST [--config FILE] [--identity FILE] [--known-hosts FILE] [--port N]
                  [--allow-public-tcp PORTS]... [--json] [--timeout DURATION] [--no-sudo]
   fairtail acl snippet --tag TAG --admin PRINCIPAL [--test-src PRINCIPAL] [--port N]
 
@@ -74,9 +74,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func preview(args []string, plan bool, stdout, stderr io.Writer) int {
-	flags := flag.NewFlagSet("fairtail", flag.ContinueOnError)
+	flags := flag.NewFlagSet("plan", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var tag, admin, key, identity, testSrc string
+	var outDir string
 	var port int
 	placeholder := true
 	var config render.Config
@@ -84,6 +85,14 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	flags.StringVar(&tag, "tag", "", "Tailscale tag")
 	flags.IntVar(&port, "port", 22, "SSH port allowed in the policy snippet")
 	if plan {
+		flags.String("config", "", "host profile")
+		flags.Func("out-dir", "write rendered files", func(dir string) error {
+			if dir == "" {
+				return errors.New("--out-dir requires a directory")
+			}
+			outDir = dir
+			return nil
+		})
 		admin = "group:ops"
 		flags.StringVar(&config.User, "user", "", "non-root username")
 		flags.StringVar(&config.IP, "tailscale-ip", "100.64.0.10", "Tailscale IPv4 address")
@@ -108,6 +117,9 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	fail := func(err error) int {
 		ui.New(stderr).Error(err.Error())
 		return 2
+	}
+	if err := applyProfile(flags); err != nil {
+		return fail(err)
 	}
 	if port < 1 || port > 65535 {
 		return fail(errors.New("--port must be between 1 and 65535"))
@@ -167,6 +179,15 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 		files, err := render.Files(config)
 		if err != nil {
 			return fail(err)
+		}
+		if outDir != "" {
+			if acl != "" {
+				files = append(files, render.File{Path: "acl-snippet.hujson", Content: acl})
+			}
+			if err := writePlan(stdout, outDir, files); err != nil {
+				return fail(err)
+			}
+			return 0
 		}
 		output := ui.New(stdout)
 		if err := output.Header("Fairtail plan"); err != nil {

@@ -63,6 +63,8 @@ func runCheck(args []string, stdout, stderr io.Writer, audit func(sshclient.Conf
 	var asJSON bool
 	flags := flag.NewFlagSet("check", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	flags.String("config", "", "host profile")
+
 	flags.StringVar(&cfg.IdentityFile, "identity", "", "private key file")
 	flags.StringVar(&knownHosts, "known-hosts", "", "verified host keys")
 	flags.IntVar(&cfg.Port, "port", 22, "SSH port")
@@ -84,6 +86,9 @@ func runCheck(args []string, stdout, stderr io.Writer, audit func(sshclient.Conf
 		return 0
 	}
 	if err != nil {
+		return fail(err)
+	}
+	if err := applyProfile(flags); err != nil {
 		return fail(err)
 	}
 	if flags.NArg() == 1 && target == "" {
