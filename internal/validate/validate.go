@@ -16,11 +16,19 @@ import (
 )
 
 var (
-	username  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
-	tag       = regexp.MustCompile(`^tag:[a-z0-9][a-z0-9-]{0,62}$`)
-	principal = regexp.MustCompile(`^(group:[a-zA-Z0-9][a-zA-Z0-9._-]*|[a-zA-Z0-9_][a-zA-Z0-9._+-]*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)$`)
-	tailnet   = netip.MustParsePrefix("100.64.0.0/10")
+	authKeyEnv = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	username   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	tag        = regexp.MustCompile(`^tag:[a-z0-9][a-z0-9-]{0,62}$`)
+	principal  = regexp.MustCompile(`^(group:[a-zA-Z0-9][a-zA-Z0-9._-]*|[a-zA-Z0-9_][a-zA-Z0-9._+-]*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)$`)
+	tailnet    = netip.MustParsePrefix("100.64.0.0/10")
 )
+
+func AuthKeyEnv(name string) error {
+	if !authKeyEnv.MatchString(name) {
+		return errors.New("--auth-key-env requires a valid environment variable name")
+	}
+	return nil
+}
 
 func Username(s string) error {
 	if s == "root" || !username.MatchString(s) {

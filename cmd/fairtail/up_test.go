@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"github.com/Fairwarn/fairtail/internal/up"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -132,6 +133,7 @@ func TestUpFlagsAndFailures(t *testing.T) {
 }
 
 func TestUpTerminalGating(t *testing.T) {
+	feedTerminal(t, "y\ny\ny\n")
 	t.Setenv("FAIRTAIL_TS_AUTHKEY", "test-key")
 	identity, pub := testProofIdentity(t)
 	for _, tty := range []bool{false, true} {
@@ -178,4 +180,96 @@ func testProofIdentity(t *testing.T) (string, string) {
 		t.Fatal(err)
 	}
 	return path, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
+}
+
+func feedTerminal(t *testing.T, replies string) {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = w.WriteString(replies); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	old := os.Stdin
+	os.Stdin = r
+	t.Cleanup(func() { os.Stdin = old; r.Close() })
+}
+
+func TestGuidedUp(t *testing.T) {
+	identity, pub := testProofIdentity(t)
+	if err := os.WriteFile(identity+".pub", []byte(pub), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, key, answer string
+		tty, yes, dial    bool
+		code              int
+	}{
+		{"browser", "", "yes\n", true, false, true, 2},
+		{"decline", "", "n\n", true, false, false, 1},
+		{"default", "secret", "\n", true, false, false, 1},
+		{"script", "", "", false, false, false, 2},
+		{"missing", "", "", true, true, false, 2},
+		{"skip", "secret", "", true, true, true, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAIRTAIL_TS_AUTHKEY", tc.key)
+			feedTerminal(t, tc.answer)
+			args := []string{"root@example.org", "--identity", identity}
+			if tc.yes {
+				args = append(args, "--yes")
+			}
+			var out bytes.Buffer
+			called := false
+			code := runUpTerminal(args, &out, &out, func(_ context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+				called = true
+				if tc.yes && (cfg.PromptPassword != nil || cfg.TrustUnknownHost != nil) {
+					t.Fatal("interactive SSH")
+				}
+				return nil, errors.New("stop")
+			}, tc.tty)
+			s := out.String()
+			if called != tc.dial || code != tc.code || strings.Contains(s, "secret") || strings.Contains(s, "Proceed?") != (tc.tty && !tc.yes) {
+				t.Fatal(code, s)
+			}
+			if tc.name == "browser" {
+				for _, part := range []string{"Target: root@example.org", "Admin: ops", identity + ".pub", "Tailscale: browser login", "public port 22, with 75s auto-rollback", "Proceed? [y/N]: "} {
+					if !strings.Contains(s, part) {
+						t.Fatal(s)
+					}
+				}
+			}
+			if !tc.dial && code == 2 && !strings.Contains(s, "FAIRTAIL_TS_AUTHKEY") {
+				t.Fatal(s)
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if !errors.Is(confirmUp(ctx, &bytes.Buffer{}, up.Options{}, true), context.Canceled) {
+		t.Fatal("ignored cancellation")
+	}
+}
+
+func TestMissingCustomAuthKeyEnv(t *testing.T) {
+	t.Setenv("MY_KEY", "")
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", "unused")
+	var diag bytes.Buffer
+	code := runUpTerminal(slices.Concat(upArgs, []string{"--auth-key-env", "MY_KEY"}), &bytes.Buffer{}, &diag, nil, false)
+	if code != 2 || !strings.Contains(diag.String(), "MY_KEY") || strings.Contains(diag.String(), "FAIRTAIL_TS_AUTHKEY") {
+		t.Fatal(code, diag.String())
+	}
+}
+
+func TestAuthKeyEnvRejectsRawKey(t *testing.T) {
+	const secret = "tskey-auth-FAKE123"
+	for _, tty := range []bool{false, true} {
+		var out, diag bytes.Buffer
+		code := runUpTerminal(slices.Concat(upArgs, []string{"--auth-key-env", secret}), &out, &diag, nil, tty)
+		if code != 2 || !strings.Contains(diag.String(), "--auth-key-env requires a valid environment variable name") || strings.Contains(out.String()+diag.String(), secret) {
+			t.Fatal("invalid environment name was accepted or disclosed")
+		}
+	}
 }

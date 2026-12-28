@@ -253,3 +253,67 @@ func TestSecretFile(t *testing.T) {
 		t.Fatal("expected a redacted error")
 	}
 }
+
+func TestRunStream(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	c := startServer(t, func(ch ssh.Channel, command string) uint32 {
+		io.WriteString(ch, "out")
+		io.WriteString(ch.Stderr(), "err")
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+			t.Error("stream stalled")
+		}
+		return 0
+	}).dial(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var out, diag bytes.Buffer
+	seen := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- c.RunStream(ctx, io.MultiWriter(&out, streamNotice(seen)), io.MultiWriter(&diag, streamNotice(seen)), "stream")
+	}()
+	for range 2 {
+		select {
+		case <-seen:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || out.String() != "out" || diag.String() != "err" {
+		t.Fatal(err, &out, &diag)
+	}
+}
+
+type streamNotice chan string
+
+func (ch streamNotice) Write(p []byte) (int, error) { ch <- string(p); return len(p), nil }
+
+type cancelOnOutput struct {
+	cancel context.CancelFunc
+	buffer bytes.Buffer
+}
+
+func (w *cancelOnOutput) Write(p []byte) (int, error) {
+	w.cancel()
+	// Leave the copier active while the cancellation callback closes SSH.
+	time.Sleep(10 * time.Millisecond)
+	return w.buffer.Write(p)
+}
+
+func TestRunStreamWaitsForFirstWriteOnCancel(t *testing.T) {
+	c := startServer(t, func(ch ssh.Channel, _ string) uint32 {
+		io.WriteString(ch, "first")
+		return 0
+	}).dial(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &cancelOnOutput{cancel: cancel}
+	err := c.RunStream(ctx, out, io.Discard, "stream")
+	if !errors.Is(err, context.Canceled) || out.buffer.String() != "first" {
+		t.Fatal(err, out.buffer.String())
+	}
+}

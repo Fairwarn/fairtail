@@ -93,7 +93,11 @@ Pass `--json` to print the report to stdout for scripts. The exit code is 0 when
 ## How `fairtail up` stays lockout-safe
 
 Start with a fresh supported host, root or passwordless sudo, and a working `nft list ruleset`. Disable conflicting firewall managers before running Fairtail. The new user gets passwordless sudo.
-Review the policy with `plan` and make sure your tailnet permits SSH before joining. Without `--tag`, use an untagged auth key for a personal device. Key expiry applies by default.
+Review the policy with `plan` and make sure your tailnet permits SSH before joining. Without `--tag`, the VPS joins as a personal device with key expiry enabled by default.
+
+On a terminal, run `./fairtail up root@203.0.113.10` with your VPS address. Review the summary, confirm the setup and open the printed Tailscale link to click **Connect**. The admin defaults to `ops`. Override it with `--user`. After both SSH proofs pass and rollback is disarmed, copy the printed SSH command or add the host block to `~/.ssh/config`.
+
+For scripts, `--yes` or non-terminal input disables all prompts and requires a join key via `--auth-key-file` or `FAIRTAIL_TS_AUTHKEY`. Use `--auth-key-env NAME` to select another variable. Set up SSH key access and verify the host key in advance.
 
 Without `--pubkey`, both commands check `<identity>.pub` if you passed `--identity`, then `~/.ssh/id_ed25519.pub` and `~/.ssh/id_rsa.pub`. On a terminal, `up` offers to create an unencrypted Ed25519 keypair if none is found. If `<identity>.pub` is missing, `up` keeps `--identity` for the initial login. For both SSH proofs it can use the matching key in your agent or the unencrypted private key beside the selected public key.
 
@@ -109,13 +113,13 @@ On a terminal, Fairtail asks before saving an unknown host key to `~/.ssh/known_
 
 Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
 
-Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. Set `--port` when SSH listens elsewhere; the printed connect command and policy snippet use it. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
+Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. Browser login allows at least five minutes, even with a shorter command timeout. Set `--port` when SSH listens elsewhere; the printed connect command and policy snippet use it. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
 Exit codes are 0 for success, 1 for a failed bootstrap or proof and 2 for invalid inputs or an initial connection failure.
 
 Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.
 
 1. **Prepare the VPS.** Check the OS, systemd, privileges and inputs. Create a non-root sudo user, install your public key, set kernel options and enable security updates.
-2. **Join Tailscale.** Use a single-use auth key. Scope it to the server's tag if you pass `--tag`. Delete the temporary key file after the join attempt. A separate three-minute timer handles cleanup if the laptop disconnects.
+2. **Join Tailscale.** Sign in through the browser or use a single-use auth key. Scope it to the server's tag if you pass `--tag`. Delete the temporary key file after the join attempt. A separate three-minute timer handles cleanup if the laptop disconnects.
 3. **Test SSH over Tailscale.** Sign in as the new user and run `id && sudo -n true`. If that fails, leave public SSH and the firewall untouched.
 4. **Arm rollback.** Save the SSH configuration, `/etc/nftables.conf` and the `inet fairtail` table if present. Start a 75-second timer with `systemd-run` and confirm it's active.
 5. **Restrict access.** Validate the proposed `sshd` and `nftables` settings, apply the firewall rules and reload SSH.

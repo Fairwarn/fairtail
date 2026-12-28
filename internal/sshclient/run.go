@@ -33,16 +33,8 @@ type Result struct {
 // Run executes a program with literal arguments. A nonzero exit returns both
 // the captured output and an *ssh.ExitError.
 func (c *Client) Run(ctx context.Context, argv ...string) (Result, error) {
-	if len(argv) == 0 || argv[0] == "" {
-		return Result{ExitCode: -1}, errors.New("missing SSH command")
-	}
-	for _, arg := range argv {
-		if strings.ContainsRune(arg, 0) {
-			return Result{ExitCode: -1}, errors.New("SSH arguments cannot contain NUL")
-		}
-	}
 	var stdout, stderr strings.Builder
-	err := c.execute(ctx, argv, nil, &stdout, &stderr)
+	err := c.RunStream(ctx, &stdout, &stderr, argv...)
 	result := Result{Stdout: stdout.String(), Stderr: stderr.String()}
 	if err != nil {
 		result.ExitCode = -1
@@ -52,6 +44,19 @@ func (c *Client) Run(ctx context.Context, argv ...string) (Result, error) {
 		}
 	}
 	return result, err
+}
+
+// RunStream writes each stream as it arrives. The writers run concurrently.
+func (c *Client) RunStream(ctx context.Context, stdout, stderr io.Writer, argv ...string) error {
+	if len(argv) == 0 || argv[0] == "" {
+		return errors.New("missing SSH command")
+	}
+	for _, arg := range argv {
+		if strings.ContainsRune(arg, 0) {
+			return errors.New("SSH arguments cannot contain NUL")
+		}
+	}
+	return c.execute(ctx, argv, nil, stdout, stderr)
 }
 
 // SSH exec takes a single shell command. Quote every word for the remote
@@ -86,7 +91,22 @@ func (c *Client) execute(ctx context.Context, argv []string, stdin io.Reader, st
 	session, err := c.conn.NewSession()
 	if err == nil {
 		session.Stdin, session.Stdout, session.Stderr = stdin, stdout, stderr
-		err = session.Run(shellCommand(argv))
+		err = session.Start(shellCommand(argv))
+		if err == nil {
+			// Request termination before disconnecting. Bound the wait even
+			// when the server stops reading SSH requests.
+			if stop() {
+				stop = context.AfterFunc(ctx, func() {
+					fallback := time.AfterFunc(time.Second, func() { c.Close() })
+					defer fallback.Stop()
+					_ = session.Signal(ssh.SIGTERM)
+					c.Close()
+				})
+			}
+			// Even if the first cancellation callback is already closing
+			// the connection, join both output copiers before returning.
+			err = session.Wait()
+		}
 		session.Close()
 	}
 	if !stop() {

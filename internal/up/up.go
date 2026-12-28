@@ -34,6 +34,11 @@ const DefaultRollback = 75 * time.Second
 var ErrUsage = errors.New("cannot start bootstrap")
 
 type Options struct {
+	AuthKeyEnv   string
+	AllowBrowser bool
+	Confirm      func(browser bool) error
+	secret       string
+
 	SSH                                  sshclient.Config
 	User, Pubkey, Tag, Admin, TestSource string
 	ProofIdentity                        string // Candidate private key for an automatically selected public key.
@@ -44,18 +49,19 @@ type Options struct {
 
 type bootstrap struct {
 	Options
-	dial             Dialer
-	host             remote
-	tailSSH          sshclient.Config
-	profile          osprofile.Profile
-	socket           bool
-	stage            string
-	config           render.Config
-	key, secret, acl string
+	dial     Dialer
+	host     remote
+	tailSSH  sshclient.Config
+	profile  osprofile.Profile
+	socket   bool
+	stage    string
+	config   render.Config
+	key, acl string
+	out      io.Writer
 }
 
 func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
-	b := bootstrap{Options: opts, dial: dial}
+	b := bootstrap{Options: opts, dial: dial, out: out}
 	defer func() { closeRunner(b.host.runner) }()
 	if b.Rollback == 0 {
 		b.Rollback = DefaultRollback
@@ -83,11 +89,7 @@ func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
 		}
 		progress.Step(line)
 	}
-	connect := "ssh "
-	if b.SSH.Port != 22 && b.SSH.Port != 0 {
-		connect += fmt.Sprintf("-p %d ", b.SSH.Port)
-	}
-	if err := progress.Header(connect + b.User + "@" + b.config.IP); err != nil {
+	if err := b.finish(); err != nil {
 		return err
 	}
 	if b.Tag == "" {
@@ -100,10 +102,15 @@ func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
 	return err
 }
 
-// ValidateBeforeGeneration checks the other inputs before creating local files.
-func (opts Options) ValidateBeforeGeneration() error {
-	b := bootstrap{Options: opts}
-	return b.validateInputs()
+// ValidateBeforeGeneration checks inputs before creating local files and
+// retains the join key because --auth-key-file may be a one-shot pipe.
+func (opts *Options) ValidateBeforeGeneration() error {
+	b := bootstrap{Options: *opts}
+	if err := b.validateInputs(); err != nil {
+		return err
+	}
+	opts.secret = b.secret
+	return nil
 }
 
 func (b *bootstrap) validate() error {
@@ -144,6 +151,16 @@ func (b *bootstrap) validateInputs() error {
 	if err != nil {
 		return err
 	}
+	name := b.AuthKeyEnv
+	if name == "" {
+		name = "FAIRTAIL_TS_AUTHKEY"
+	}
+	if err := validate.AuthKeyEnv(name); err != nil {
+		return err
+	}
+	if b.secret != "" {
+		return nil
+	}
 	if b.AuthKeyFile != "" {
 		data, err := os.ReadFile(b.AuthKeyFile)
 		if err != nil {
@@ -151,10 +168,13 @@ func (b *bootstrap) validateInputs() error {
 		}
 		b.secret = strings.TrimSpace(string(data))
 	} else {
-		b.secret = strings.TrimSpace(os.Getenv("FAIRTAIL_TS_AUTHKEY"))
+		b.secret = strings.TrimSpace(os.Getenv(name))
+		if b.secret == "" && b.AllowBrowser {
+			return nil
+		}
 	}
 	if b.secret == "" || strings.IndexFunc(b.secret, unicode.IsSpace) >= 0 || strings.ContainsRune(b.secret, 0) {
-		return errors.New("supply one non-empty Tailscale key via --auth-key-file or FAIRTAIL_TS_AUTHKEY")
+		return fmt.Errorf("supply one non-empty Tailscale key via --auth-key-file or %q", name)
 	}
 	return nil
 }
@@ -249,6 +269,14 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 			}
 		}
 	}
+	if b.Confirm != nil {
+		if err := b.Confirm(b.secret == ""); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	r, err := b.dial(ctx, b.SSH)
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUsage, b.diagnostic(err))
@@ -292,7 +320,14 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 }
 
 func (b *bootstrap) diagnostic(err error) string {
-	return strings.ReplaceAll(err.Error(), b.secret, "[redacted]")
+	return b.redact(err.Error())
+}
+
+func (b *bootstrap) redact(s string) string {
+	if b.secret == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, b.secret, "[redacted]")
 }
 
 func (b *bootstrap) fresh(ctx context.Context) (sshclient.Runner, error) {
@@ -350,7 +385,7 @@ func (b *bootstrap) verify(ctx context.Context) error {
 	}
 	for _, row := range report.Checks {
 		if !row.Passed {
-			return b.rollbackError(fmt.Errorf("%s failed: %s", row.Name, strings.ReplaceAll(row.Detail, b.secret, "[redacted]")))
+			return b.rollbackError(fmt.Errorf("%s failed: %s", row.Name, b.redact(row.Detail)))
 		}
 	}
 	if !report.Passed || len(report.Checks) != 5 {

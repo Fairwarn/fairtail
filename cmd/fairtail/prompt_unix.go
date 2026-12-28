@@ -30,7 +30,7 @@ func terminalLine(ctx context.Context, hidden bool) (string, error) {
 	}
 	poll := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLIN}}
 	var line strings.Builder
-	var buf [1024]byte
+	var buf [1]byte
 	defer clear(buf[:])
 	for ctx.Err() == nil {
 		n, err := unix.Poll(poll, 50)

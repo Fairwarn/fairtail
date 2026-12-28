@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 )
 
 func TestKeyDiscovery(t *testing.T) {
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", "test")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	dir := filepath.Join(home, ".ssh")
@@ -75,7 +77,7 @@ func TestInteractiveKeys(t *testing.T) {
 	old := os.Stdin
 	os.Stdin = r
 	defer func() { os.Stdin = old }()
-	if _, err := io.WriteString(w, "y\n"); err != nil {
+	if _, err := io.WriteString(w, "y\ny\ny\n"); err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
@@ -96,7 +98,16 @@ func TestInteractiveKeys(t *testing.T) {
 		}
 	}
 	diag.Reset()
-	runUpTerminal(args, io.Discard, &diag, dial, true)
+	key, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer key.Close()
+	if _, err = writer.WriteString("test-key"); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	runUpTerminal(append(args, "--auth-key-file", fmt.Sprintf("/dev/fd/%d", key.Fd())), io.Discard, &diag, dial, true)
 	if !called || !strings.Contains(diag.String(), "unencrypted Ed25519") || !strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), path+".pub") {
 		t.Fatal(&diag)
 	}
