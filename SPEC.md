@@ -9,8 +9,8 @@ help, version, plan and ACL snippet output.
 
 ## Boundaries
 
-- Support Debian 12, Debian 13 and Ubuntu 24.04 with systemd and nftables.
-  Other operating systems, UFW, firewalld and legacy iptables are out of scope.
+- Limit v0.1 to Debian 12, Debian 13 and Ubuntu 24.04 with systemd.
+- Use nftables only. UFW, firewalld and legacy iptables are out of scope.
 - Leave cloud resources, DNS and live Tailscale policy alone. Print policy
   changes for review. Never send an administrative token to the server.
 - Install only the packages needed for the baseline. Exclude application
@@ -21,6 +21,10 @@ help, version, plan and ACL snippet output.
   interactive UI, plugin language, telemetry or remote inference.
 - Use the Go standard library and add `golang.org/x/crypto/ssh` for SSH
   support.
+
+### Planned (post-v0.1)
+
+Support additional Linux distributions with systemd and nftables.
 
 ## Threat model
 
