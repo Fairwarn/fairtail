@@ -1,0 +1,50 @@
+// Package render builds the preview and installation files from validated inputs.
+package render
+
+import (
+	"embed"
+	"strings"
+	"text/template"
+)
+
+//go:embed templates/*
+var files embed.FS
+
+var templates = template.Must(template.ParseFS(files, "templates/*"))
+
+type Config struct {
+	User, IP string
+	Ports    []int
+}
+
+type File struct {
+	Path, Content string
+}
+
+func execute(name string, data any) (string, error) {
+	var b strings.Builder
+	err := templates.ExecuteTemplate(&b, name, data)
+	return b.String(), err
+}
+
+func Files(config Config) ([]File, error) {
+	var out []File
+	for _, target := range []struct{ name, path string }{
+		{"ssh", "/etc/ssh/sshd_config.d/00-fairtail.conf"},
+		{"systemd", "/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf"},
+		{"nftables", "/etc/nftables.conf"},
+		{"sysctl", "/etc/sysctl.d/99-fairtail.conf"},
+		{"upgrades", "/etc/apt/apt.conf.d/50unattended-upgrades-fairtail"},
+	} {
+		content, err := execute(target.name, config)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, File{target.path, content})
+	}
+	return out, nil
+}
+
+func ACL(tag, admin, testSrc string) (string, error) {
+	return execute("acl", struct{ Tag, Admin, TestSrc string }{tag, admin, testSrc})
+}

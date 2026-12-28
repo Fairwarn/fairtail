@@ -4,8 +4,8 @@ Fairtail runs on a laptop and configures a fresh VPS over SSH. By default,
 only clients on the tailnet can connect to services remotely. An operator
 can explicitly allow individual public TCP ports other than SSH.
 
-This document describes the target behavior. The initial CLI supports only
-help and version output.
+This document describes the target behavior. The CLI currently supports
+help, version, plan and ACL snippet output.
 
 ## Boundaries
 
@@ -20,7 +20,7 @@ help and version output.
 - Use plain flags and static templates embedded with `//go:embed`. No
   interactive UI, plugin language, telemetry or remote inference.
 - Use the Go standard library and add `golang.org/x/crypto/ssh` for SSH
-  support. The initial CLI has no external dependencies.
+  support.
 
 ## Threat model
 
@@ -140,7 +140,9 @@ success, `1` for drift or failed checks and `2` for usage or connection errors.
 ### `fairtail acl snippet`
 
 Render minimal HuJSON containing `tagOwners`, `grants` and `tests` for
-`--tag` and `--admin`. Leave live policy unchanged.
+`--tag` and `--admin`. Tests use the admin by default. For
+`--admin autogroup:admin`, supply a user email or group with `--test-src`.
+Leave live policy unchanged.
 
 ## Delivery and verification
 

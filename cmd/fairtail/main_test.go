@@ -18,6 +18,7 @@ func TestRun(t *testing.T) {
 		{nil, 0, usage + "\n", ""},
 		{[]string{"-h"}, 0, usage + "\n", ""},
 		{[]string{"--help"}, 0, usage + "\n", ""},
+		{[]string{"acl", "--help"}, 0, usage + "\n", ""},
 		{[]string{"--version"}, 0, build, ""},
 		{[]string{"version"}, 0, build, ""},
 		{[]string{"unknown"}, 2, "", usage + "\n"},

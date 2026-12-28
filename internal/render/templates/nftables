@@ -1,0 +1,23 @@
+#!/usr/sbin/nft -f
+
+table inet fairtail
+flush table inet fairtail
+
+table inet fairtail {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        iifname "lo" accept
+        ct state established,related accept
+        iifname "tailscale0" accept
+        meta l4proto { icmp, ipv6-icmp } accept
+{{if .Ports}}        tcp dport { {{range $i, $port := .Ports}}{{if $i}}, {{end}}{{$port}}{{end}} } accept
+{{end}}    }
+
+    chain forward {
+        type filter hook forward priority filter; policy drop;
+    }
+
+    chain output {
+        type filter hook output priority filter; policy accept;
+    }
+}

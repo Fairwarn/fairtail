@@ -1,0 +1,11 @@
+{
+  "tagOwners": {
+    "{{.Tag}}": ["{{.Admin}}"]
+  },
+  "grants": [
+    {"src": ["{{.Admin}}"], "dst": ["{{.Tag}}"], "ip": ["tcp:22"]}
+  ],
+  "tests": [
+    {"src": "{{.TestSrc}}", "accept": ["{{.Tag}}:22"]}
+  ]
+}
