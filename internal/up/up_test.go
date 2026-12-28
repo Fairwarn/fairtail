@@ -520,3 +520,36 @@ func TestReconnectSlowHandshake(t *testing.T) {
 		}
 	})
 }
+
+func TestResolved(t *testing.T) {
+	const (
+		state   = "systemctl show --property=ActiveState --value systemd-resolved.service"
+		restart = "systemctl restart systemd-resolved.service"
+		dir     = "/etc/systemd/resolved.conf.d"
+		file    = dir + "/99-fairtail.conf"
+	)
+	// systemctl show reports inactive for both stopped and missing units.
+	for _, status := range []string{"active", "inactive"} {
+		t.Run(status, func(t *testing.T) {
+			m := newHost(t)
+			m.output[state] = status + "\n"
+			m.run("")
+			m.sequence(packages, "mkdir -p "+dir, "write "+file, state, join)
+			if m.writes[file] != "[Resolve]\nLLMNR=no\nMulticastDNS=no\n" {
+				t.Fatal(m.writes[file])
+			}
+			if status == "active" {
+				m.sequence(state, restart, join)
+			} else {
+				m.forbid(restart)
+			}
+		})
+	}
+	t.Run("restart failure", func(t *testing.T) {
+		m := newHost(t)
+		m.output[state] = "active"
+		m.fail = restart
+		m.run("restart systemd-resolved.service")
+		m.forbid(join, arm)
+	})
+}

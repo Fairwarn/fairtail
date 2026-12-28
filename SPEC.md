@@ -61,7 +61,8 @@ Keep site-specific addresses and hostnames out of defaults and tests.
 ### `fairtail plan`
 
 Validate the inputs and print the exact rendered SSH, systemd, nftables,
-sysctl and unattended-upgrades files along with the HuJSON policy snippet.
+sysctl, systemd-resolved and unattended-upgrades files along with the
+HuJSON policy snippet.
 Make no changes. Given the same inputs, the preview and installation must
 use identical templates.
 
@@ -73,7 +74,9 @@ use identical templates.
 2. **Prepare the host.** Create a non-root sudo user. Set the SSH directory
    mode to `0700` and the authorized keys file to `0600`. Install the
    `99-fairtail.conf` sysctl settings. Enable unattended security updates
-   without automatic reboots.
+   without automatic reboots. Write `/etc/systemd/resolved.conf.d/99-fairtail.conf`
+   to disable LLMNR (TCP/UDP 5355) and mDNS (UDP 5353). Restart
+   `systemd-resolved.service` if active to close existing sockets.
 3. **Join Tailscale.** Install the official package if absent. Read a
    single-use, tag-scoped key from `--auth-key-file` or
    `FAIRTAIL_TS_AUTHKEY`. Stream it to a temporary file under `/run`

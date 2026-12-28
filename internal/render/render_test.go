@@ -9,7 +9,7 @@ import (
 func TestFiles(t *testing.T) {
 	for _, ports := range [][]int{nil, {80, 443}} {
 		files, err := Files(Config{"ops", "100.64.0.42", ports})
-		if err != nil || len(files) != 5 {
+		if err != nil || len(files) != 6 {
 			t.Fatal(files, err)
 		}
 		want := []struct {
@@ -60,6 +60,7 @@ func TestFiles(t *testing.T) {
 				"origin=Ubuntu,archive=${distro_codename}-security",
 				`Automatic-Reboot "false";`,
 			}},
+			{"/etc/systemd/resolved.conf.d/99-fairtail.conf", []string{"[Resolve]", "LLMNR=no", "MulticastDNS=no"}},
 		}
 		for i, file := range files {
 			if file.Path != want[i].path || !strings.HasSuffix(file.Content, "\n") {
