@@ -37,6 +37,8 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 	var target, knownHosts string
 	f := flag.NewFlagSet("up", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
+	f.String("config", "", "host profile")
+
 	f.BoolVar(&yes, "yes", false, "run without prompts")
 	f.StringVar(&opts.AuthKeyEnv, "auth-key-env", "FAIRTAIL_TS_AUTHKEY", "environment variable containing the join key")
 	f.StringVar(&opts.User, "user", "ops", "non-root login")
@@ -68,6 +70,9 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 	}
 	if err != nil {
 		return fail("invalid up flags. Use --auth-key-file or FAIRTAIL_TS_AUTHKEY for the Tailscale key")
+	}
+	if err := applyProfile(f); err != nil {
+		return fail(err.Error())
 	}
 	if f.NArg() == 1 && target == "" {
 		target = f.Arg(0)
