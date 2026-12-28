@@ -151,12 +151,15 @@ func (b *bootstrap) validateInputs() error {
 	if err != nil {
 		return err
 	}
-	if b.secret != "" {
-		return nil
-	}
 	name := b.AuthKeyEnv
 	if name == "" {
 		name = "FAIRTAIL_TS_AUTHKEY"
+	}
+	if err := validate.AuthKeyEnv(name); err != nil {
+		return err
+	}
+	if b.secret != "" {
+		return nil
 	}
 	if b.AuthKeyFile != "" {
 		data, err := os.ReadFile(b.AuthKeyFile)

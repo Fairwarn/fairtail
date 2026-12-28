@@ -114,8 +114,8 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 	opts.TestSource = optsTest
 	tty = tty && !yes
 	opts.AllowBrowser = tty
-	if opts.AuthKeyEnv == "" {
-		return fail("--auth-key-env requires a variable name")
+	if err := validate.AuthKeyEnv(opts.AuthKeyEnv); err != nil {
+		return fail(err.Error())
 	}
 	if err := opts.ValidateBeforeGeneration(); err != nil {
 		return fail(err.Error())

@@ -262,3 +262,14 @@ func TestMissingCustomAuthKeyEnv(t *testing.T) {
 		t.Fatal(code, diag.String())
 	}
 }
+
+func TestAuthKeyEnvRejectsRawKey(t *testing.T) {
+	const secret = "tskey-auth-FAKE123"
+	for _, tty := range []bool{false, true} {
+		var out, diag bytes.Buffer
+		code := runUpTerminal(slices.Concat(upArgs, []string{"--auth-key-env", secret}), &out, &diag, nil, tty)
+		if code != 2 || !strings.Contains(diag.String(), "--auth-key-env requires a valid environment variable name") || strings.Contains(out.String()+diag.String(), secret) {
+			t.Fatal("invalid environment name was accepted or disclosed")
+		}
+	}
+}

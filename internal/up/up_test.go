@@ -727,3 +727,13 @@ func TestEncryptedProofSibling(t *testing.T) {
 		t.Fatal("unexpected dial")
 	}
 }
+
+func TestRejectInvalidAuthKeyEnv(t *testing.T) {
+	m := newHost(t)
+	m.opts.AllowBrowser = true
+	m.opts.AuthKeyEnv = "tskey-auth-FAKE123"
+	err := Run(t.Context(), m.opts, m.dial, &bytes.Buffer{})
+	if !errors.Is(err, ErrUsage) || strings.Contains(err.Error(), m.opts.AuthKeyEnv) || len(m.dials) != 0 {
+		t.Fatal("invalid environment name was accepted or disclosed")
+	}
+}
