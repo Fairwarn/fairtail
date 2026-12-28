@@ -76,6 +76,9 @@ func TestFiles(t *testing.T) {
 			t.Error(files[0])
 		}
 		firewall := files[2].Content
+		if !strings.HasSuffix(firewall, "}\n\ninclude \"/etc/nftables.d/*.nft\"\n") {
+			t.Error(firewall)
+		}
 		if len(ports) == 0 && strings.Contains(firewall, "tcp dport") || len(ports) > 0 && !strings.Contains(firewall, "tcp dport { 80, 443 } accept") {
 			t.Error(firewall)
 		}

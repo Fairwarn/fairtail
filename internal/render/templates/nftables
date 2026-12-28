@@ -22,3 +22,5 @@ table inet fairtail {
         type filter hook output priority filter; policy accept;
     }
 }
+
+include "/etc/nftables.d/*.nft"

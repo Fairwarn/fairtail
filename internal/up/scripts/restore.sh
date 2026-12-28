@@ -20,6 +20,7 @@ restore_enabled() {
         systemctl disable "$1"
     fi
 }
+restore_file /etc/nftables.d/00-fairtail-readme.nft || status=1
 restore_file /etc/nftables.conf || status=1
 restore_file /etc/ssh/sshd_config.d/00-fairtail.conf || status=1
 restore_file /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf || status=1

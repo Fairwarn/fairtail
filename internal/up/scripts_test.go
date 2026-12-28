@@ -236,3 +236,31 @@ apt_get() {
 		}
 	}
 }
+
+func TestPrepareDropIns(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires GNU coreutils")
+	}
+	dir := filepath.Join(t.TempDir(), "nftables.d")
+	script := strings.Replace(prepareDropIns, "-o root -g root", "", 1)
+	shell(t, script, dir)
+	local := filepath.Join(dir, "10-local.nft")
+	const rules = "table inet local {}\n"
+	put(t, local, rules)
+	shell(t, script, dir)
+	if got := readFile(t, local); got != rules {
+		t.Fatal(got)
+	}
+	readme := filepath.Join(dir, "00-fairtail-readme.nft")
+	for line := range strings.Lines(readFile(t, readme)) {
+		if !strings.HasPrefix(line, "#") {
+			t.Fatal(line)
+		}
+	}
+	for path, mode := range map[string]os.FileMode{dir: 0755, readme: 0644, local: 0600} {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != mode {
+			t.Fatal(path, info, err)
+		}
+	}
+}

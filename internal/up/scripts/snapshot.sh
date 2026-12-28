@@ -3,7 +3,7 @@ umask 077
 mkdir -m 0700 /run/fairtail-rollback
 cd /run/fairtail-rollback
 trap 'rm -rf /run/fairtail-rollback' EXIT
-for file in /etc/nftables.conf /etc/ssh/sshd_config.d/00-fairtail.conf /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf; do
+for file in /etc/nftables.conf /etc/nftables.d/00-fairtail-readme.nft /etc/ssh/sshd_config.d/00-fairtail.conf /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf; do
     if [ -e "$file" ] || [ -L "$file" ]; then
         cp -a -- "$file" .
     fi
