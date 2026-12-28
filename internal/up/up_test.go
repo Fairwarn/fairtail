@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/render"
@@ -244,6 +246,9 @@ func TestBootstrap(t *testing.T) {
 				t.Fatal(m.dials)
 			}
 			for _, cfg := range m.dials[1:] {
+				if cfg.PreferredPublicKey == nil || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cfg.PreferredPublicKey))) != publicKey {
+					t.Fatal("missing preferred login key")
+				}
 				if cfg.Host != ip || cfg.User != "ops" || cfg.IdentityFile != "id" || cfg.HostKeyCallback != nil || !slices.Equal(cfg.KnownHostsFiles, []string{"tailnet"}) {
 					t.Fatal(cfg)
 				}
@@ -431,4 +436,25 @@ func TestNoVerifiedKey(t *testing.T) {
 	m.opts.TailscaleKnownHosts = ""
 	m.run("verified host key")
 	m.forbid(packages, "write ", "secret ")
+}
+
+func TestReconnectSlowHandshake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		b := bootstrap{dial: func(ctx context.Context, _ sshclient.Config) (sshclient.Runner, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, syscall.ECONNREFUSED
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(6 * time.Second):
+				return &session{}, nil
+			}
+		}}
+		if _, err := b.reconnect(t.Context()); err != nil || attempts != 2 {
+			t.Fatalf("got %d attempts, err %v", attempts, err)
+		}
+	})
 }

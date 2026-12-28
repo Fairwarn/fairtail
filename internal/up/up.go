@@ -170,6 +170,10 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	}
 	b.tailSSH = b.SSH
 	b.tailSSH.User = b.User
+	b.tailSSH.PreferredPublicKey, _, _, _, err = ssh.ParseAuthorizedKey([]byte(b.key))
+	if err != nil {
+		return err
+	}
 	if b.TailscaleKnownHosts != "" {
 		b.tailSSH.HostKeyCallback = nil
 		b.tailSSH.HostKeyAlgorithms = nil
@@ -210,20 +214,23 @@ func (b *bootstrap) rollbackError(err error) error {
 	return fmt.Errorf("%w. The rollback timer will restore access %s after it was armed", err, b.Rollback)
 }
 
-// A reload can briefly close the listening socket. Bound the entire
-// retry window and never retry the audit or disarm operation.
+// A reload can briefly close the listening socket. Limit retries without
+// shortening the normal handshake timeout for any attempt.
 func (b *bootstrap) reconnect(ctx context.Context) (sshclient.Runner, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
+	const delay = 250 * time.Millisecond
+	deadline := time.Now().Add(5 * time.Second)
 	for attempt := 1; ; attempt++ {
 		r, err := b.fresh(ctx)
-		if err == nil || attempt == 6 {
+		if err == nil || attempt == 6 || time.Until(deadline) <= delay {
 			return r, err
 		}
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-time.After(250 * time.Millisecond):
+		case <-time.After(delay):
+			if !time.Now().Before(deadline) {
+				return nil, err
+			}
 		}
 	}
 }

@@ -19,11 +19,19 @@ var account string
 //go:embed scripts/authorized_keys.sh
 var authorizedKeys string
 
+//go:embed scripts/apt.sh
+var aptHelper string
+
 //go:embed scripts/packages.sh
-var packages string
+var baselineScript string
 
 //go:embed scripts/tailscale.sh
-var tailscalePackage string
+var tailscaleScript string
+
+var (
+	packages         = aptHelper + baselineScript
+	tailscalePackage = aptHelper + tailscaleScript
+)
 
 const defaultPackageTimeout = 5 * time.Minute
 

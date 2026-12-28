@@ -52,7 +52,16 @@ jobs:
         shell: bash
         run: |
           # The annotated tag carries Added and Fixed notes from the chore(release) PR.
-          git for-each-ref --format='%(if)%(tag)%(then)%(contents:subject)%0a%0a%(contents:body)%(end)' "$GITHUB_REF" > notes.md
+          [[ $(git cat-file -t "$GITHUB_REF") == tag ]] || {
+            echo "Release requires an annotated tag" >&2
+            exit 1
+          }
+          git for-each-ref --format='%(contents)' "$GITHUB_REF" |
+            sed '/^-----BEGIN .*SIGNATURE-----$/,$d' > notes.md
+          grep -q '[^[:space:]]' notes.md || {
+            echo "Tag has no release notes" >&2
+            exit 1
+          }
           cat >> notes.md <<'EOF'
 
           ## Verify your download

@@ -197,3 +197,42 @@ func TestAPTLockTimeout(t *testing.T) {
 		}
 	}
 }
+
+func TestAPTUpdateRetry(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	const stubs = `
+now=0
+date() { echo "$now"; }
+sleep() { now=$((now + $1)); }
+apt_get() {
+    read -r n < "$COUNT"
+    echo "$((n + 1))" > "$COUNT"
+    if [ "$n" -lt "$FAILURES" ]; then
+        echo "$MESSAGE" >&2
+        return 100
+    fi
+}
+`
+	const locked = "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 123"
+	for _, tc := range []struct {
+		message, failures, attempts string
+		status                      int
+	}{
+		{locked, "2", "3", 0},
+		{locked, "99", "61", 100},
+		{"E: Could not open lock file /var/lib/apt/lists/lock - Permission denied", "1", "1", 100},
+	} {
+		count := filepath.Join(t.TempDir(), "count")
+		put(t, count, "0\n")
+		t.Setenv("COUNT", count)
+		t.Setenv("FAILURES", tc.failures)
+		t.Setenv("MESSAGE", tc.message)
+		cmd := exec.Command("sh", "-ec", stubs+strings.ReplaceAll(aptHelper, "apt-get", "apt_get")+"apt_update")
+		out, err := cmd.CombinedOutput()
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.status || strings.TrimSpace(readFile(t, count)) != tc.attempts {
+			t.Errorf("%+v: %v, output %s", tc, err, out)
+		}
+	}
+}
