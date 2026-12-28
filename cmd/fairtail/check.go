@@ -67,7 +67,7 @@ func runCheck(args []string, stdout, stderr io.Writer, audit func(sshclient.Conf
 	flags.StringVar(&knownHosts, "known-hosts", "", "verified host keys")
 	flags.IntVar(&cfg.Port, "port", 22, "SSH port")
 	flags.DurationVar(&cfg.DialTimeout, "timeout", 15*time.Second, "timeout for connecting and for each command")
-	flags.BoolVar(&opts.NoSudo, "no-sudo", false, "read sshd and nft settings directly")
+	flags.BoolVar(&opts.NoSudo, "no-sudo", false, "run all probes without sudo")
 	flags.BoolVar(&asJSON, "json", false, "print JSON")
 	flags.Func("allow-public-tcp", "public TCP ports", func(value string) error {
 		ports = append(ports, value)
@@ -97,6 +97,7 @@ func runCheck(args []string, stdout, stderr io.Writer, audit func(sshclient.Conf
 		return fail(errors.New("check requires user@host"))
 	}
 	cfg.User, cfg.Host = user, host
+	opts.LoginUser = user
 	if cfg.Port < 1 || cfg.Port > 65535 {
 		return fail(errors.New("--port must be between 1 and 65535"))
 	}

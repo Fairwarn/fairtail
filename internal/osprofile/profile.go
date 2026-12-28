@@ -4,6 +4,7 @@ package osprofile
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -80,43 +81,54 @@ func (p Profile) SSHUnit(read Read) (string, error) {
 }
 
 func checkAPT(read Read) (string, error) {
-	const unit = "unattended-upgrades.service"
-	enabled, err := read("systemctl", "is-enabled", unit)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimSpace(enabled) != "enabled" {
-		return "", fmt.Errorf("%s is not enabled", unit)
-	}
-	state, err := ActiveState(read, unit)
-	if err != nil {
-		return "", err
-	}
-	if state != "active" {
-		return "", fmt.Errorf("%s state %q, expected active", unit, state)
+	for _, unit := range []string{"apt-daily.timer", "apt-daily-upgrade.timer"} {
+		enabled, err := read("systemctl", "is-enabled", unit)
+		if err != nil {
+			return "", err
+		}
+		if strings.TrimSpace(enabled) != "enabled" {
+			return "", fmt.Errorf("%s is not enabled", unit)
+		}
+		state, err := ActiveState(read, unit)
+		if err != nil {
+			return "", err
+		}
+		if state != "active" {
+			return "", fmt.Errorf("%s state %q, expected active", unit, state)
+		}
 	}
 	config, err := read("apt-config", "dump")
 	if err != nil {
 		return "", err
 	}
-	var daily bool
+	var refresh, upgrades uint64
 	for line := range strings.SplitSeq(config, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
-		on := len(fields) == 2 && fields[1] == `"1";`
+		var interval uint64
+		if len(fields) == 2 && len(fields[1]) >= 3 && strings.HasPrefix(fields[1], `"`) && strings.HasSuffix(fields[1], `";`) {
+			if n, err := strconv.ParseUint(fields[1][1:len(fields[1])-2], 10, 32); err == nil {
+				interval = n
+			}
+		}
 		switch strings.ToLower(fields[0]) {
 		case "apt::periodic::enable":
-			if !on {
+			if interval == 0 {
 				return "", errors.New("APT::Periodic::Enable is disabled")
 			}
+		case "apt::periodic::update-package-lists":
+			refresh = interval
 		case "apt::periodic::unattended-upgrade":
-			daily = on
+			upgrades = interval
 		}
 	}
-	if !daily {
-		return "", errors.New(`expected APT::Periodic::Unattended-Upgrade "1"`)
+	if refresh == 0 {
+		return "", errors.New("expected non-zero APT::Periodic::Update-Package-Lists")
 	}
-	return "unattended-upgrades enabled and active, APT daily", nil
+	if upgrades == 0 {
+		return "", errors.New("expected non-zero APT::Periodic::Unattended-Upgrade")
+	}
+	return fmt.Sprintf("APT timers enabled and active, package list interval %dd, unattended upgrade interval %dd", refresh, upgrades), nil
 }

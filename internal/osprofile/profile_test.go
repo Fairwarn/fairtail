@@ -29,12 +29,19 @@ func TestDetect(t *testing.T) {
 }
 
 func TestAPT(t *testing.T) {
-	const daily = `APT::Periodic::Unattended-Upgrade "1";`
+	const refresh = `APT::Periodic::Update-Package-Lists "1";`
+	const upgrades = `APT::Periodic::Unattended-Upgrade "1";`
+	const daily = refresh + "\n" + upgrades
 	for _, tc := range []struct {
 		config string
 		ok     bool
 	}{
 		{daily, true},
+		{strings.ReplaceAll(daily, "1", "7"), true},
+		{strings.Replace(daily, "1", "0", 1), false},
+		{strings.Replace(daily, "1", "bad", 1), false},
+		{upgrades, false},
+		{refresh + "\n" + `APT::Periodic::Unattended-Upgrade "0";`, false},
 		{"\n" + strings.ToLower(daily) + "\n", true},
 		{"", false},
 		{`APT::Periodic::Update-Package-Lists "1";`, false},

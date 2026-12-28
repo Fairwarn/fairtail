@@ -13,6 +13,7 @@ import (
 )
 
 type Options struct {
+	LoginUser      string
 	AllowPublicTCP []int
 	NoSudo         bool
 }
@@ -33,6 +34,7 @@ type CheckResult struct {
 
 type audit struct {
 	read, privileged osprofile.Read
+	useSudo          bool
 	profile          osprofile.Profile
 	opts             Options
 	ips              addresses
@@ -72,7 +74,7 @@ func Run(ctx context.Context, runner sshclient.Runner, host string, opts Options
 	a := audit{read: read, privileged: read, profile: profile, opts: opts}
 	if osErr == nil {
 		if !opts.NoSudo {
-			a.privileged = privilegedReader(read)
+			a.privileged, a.useSudo = privilegedReader(read)
 		}
 		link, err := read("ip", "-j", "address", "show", "dev", "tailscale0")
 		if err != nil {
@@ -90,7 +92,7 @@ func Run(ctx context.Context, runner sshclient.Runner, host string, opts Options
 	}{
 		{"listeners", "Public listeners", "Only expected binds", a.publicListeners},
 		{"ssh", "SSH configuration", "Restricted SSH", a.ssh},
-		{"boot", "SSH boot ordering", "Readable drop-in", a.boot},
+		{"boot", "SSH boot ordering", "SSH waits for Tailscale", a.boot},
 		{"firewall", "Firewall", "Default deny", a.firewall},
 		{"health", "Updates and systemd", "Updates enabled, no failed units", a.health},
 	} {
@@ -112,75 +114,39 @@ func Run(ctx context.Context, runner sshclient.Runner, host string, opts Options
 	return report, nil
 }
 
-func privilegedReader(read osprofile.Read) osprofile.Read {
+func privilegedReader(read osprofile.Read) (osprofile.Read, bool) {
 	uid, err := read("id", "-u")
 	n, parseErr := strconv.ParseUint(strings.TrimSpace(uid), 10, 32)
 	if err == nil && parseErr != nil {
 		err = errors.New("cannot determine remote uid")
 	}
 	if err != nil {
-		return func(...string) (string, error) { return "", err }
+		return func(...string) (string, error) { return "", err }, false
 	}
 	if n == 0 {
-		return read
+		return read, false
 	}
 	return func(argv ...string) (string, error) {
 		return read(append([]string{"sudo", "-n", "--"}, argv...)...)
+	}, true
+}
+
+// Some packaged drop-ins are readable only by root.
+func (a audit) readConfig(file string) (string, error) {
+	text, err := a.read("cat", file)
+	if err != nil && a.useSudo {
+		return a.privileged("cat", file)
 	}
+	return text, err
 }
 
 func (a audit) publicListeners() (string, error) {
-	output, err := a.read("ss", "-tuln")
+	output, err := a.privileged("ss", "-H", "-tulnp")
 	if err != nil {
 		return "", err
 	}
-	detail, err := listeners(output, a.ips, a.opts.AllowPublicTCP)
+	detail, err := listeners(output, a.ips, a.opts.AllowPublicTCP, a.privileged)
 	return detail, errors.Join(a.ipErr, err)
-}
-
-func (a audit) ssh() (string, error) {
-	var detail string
-	sshd, err := a.privileged("/usr/sbin/sshd", "-T")
-	if err == nil {
-		detail, err = sshConfig(sshd, a.ips)
-	}
-	if a.unit == a.profile.SSHSocket {
-		listen, socketErr := a.read("systemctl", "show", "--property=Listen", "--value", a.unit)
-		if socketErr == nil {
-			var socketDetail string
-			socketDetail, socketErr = socketListeners(listen, a.ips)
-			detail += ", " + socketDetail
-		}
-		err = errors.Join(err, socketErr)
-	}
-	return detail, errors.Join(a.ipErr, a.unitErr, err)
-}
-
-func (a audit) boot() (string, error) {
-	if a.unitErr != nil {
-		return "", a.unitErr
-	}
-	path := "/etc/systemd/system/" + a.unit + ".d/wait-for-tailscale.conf"
-	contents, err := a.read("cat", path)
-	if err == nil && strings.TrimSpace(contents) == "" {
-		err = fmt.Errorf("empty %s", path)
-	}
-	return path, err
-}
-
-func (a audit) firewall() (string, error) {
-	rules, err := a.privileged("/usr/sbin/nft", "list", "ruleset")
-	if err == nil {
-		err = firewallPolicy(rules)
-	}
-	for _, manager := range []string{"ufw.service", "firewalld.service"} {
-		state, stateErr := osprofile.ActiveState(a.read, manager)
-		if stateErr == nil && state != "inactive" {
-			stateErr = fmt.Errorf("conflicting firewall manager %s state %q", manager, state)
-		}
-		err = errors.Join(err, stateErr)
-	}
-	return "inet fairtail input and forward policy drop, ufw and firewalld inactive", err
 }
 
 func (a audit) health() (string, error) {

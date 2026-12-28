@@ -26,7 +26,7 @@ func TestCheckFlagsAndJSON(t *testing.T) {
 	args := []string{"ops@example.org", "--json", "--identity", "id", "--known-hosts", "keys", "--port", "2222", "--timeout", "4s", "--allow-public-tcp", "443,80", "--allow-public-tcp", "443", "--no-sudo"}
 	for _, pass := range []bool{true, false} {
 		audit := func(cfg sshclient.Config, opts check.Options) (check.Report, error) {
-			if cfg.User != "ops" || cfg.Host != "example.org" || cfg.Port != 2222 || cfg.IdentityFile != "id" || !slices.Equal(cfg.KnownHostsFiles, []string{"keys"}) || cfg.DialTimeout != 4*time.Second || cfg.CommandTimeout != 4*time.Second || !opts.NoSudo || !slices.Equal(opts.AllowPublicTCP, []int{80, 443}) {
+			if cfg.User != "ops" || opts.LoginUser != cfg.User || cfg.Host != "example.org" || cfg.Port != 2222 || cfg.IdentityFile != "id" || !slices.Equal(cfg.KnownHostsFiles, []string{"keys"}) || cfg.DialTimeout != 4*time.Second || cfg.CommandTimeout != 4*time.Second || !opts.NoSudo || !slices.Equal(opts.AllowPublicTCP, []int{80, 443}) {
 				t.Fatalf("%+v %+v", cfg, opts)
 			}
 			return testReport(pass), nil
@@ -63,7 +63,7 @@ func TestCheckHuman(t *testing.T) {
 	}{{0, "PASS (5/5 checks)"}, {1, "FAIL (4/5 checks)"}} {
 		var out, diag bytes.Buffer
 		code := runCheck([]string{"root@[2001:db8::1]"}, &out, &diag, func(cfg sshclient.Config, opts check.Options) (check.Report, error) {
-			if cfg.User != "root" || cfg.Host != "2001:db8::1" || cfg.Port != 22 || opts.NoSudo {
+			if cfg.User != "root" || opts.LoginUser != cfg.User || cfg.Host != "2001:db8::1" || cfg.Port != 22 || opts.NoSudo {
 				t.Fatal(cfg, opts)
 			}
 			return testReport(tc.code == 0), nil

@@ -76,10 +76,11 @@ Use the same public TCP exceptions you passed to `plan`.
 ```
 
 The audit checks TCP and UDP listeners, SSH settings, the SSH startup drop-in, firewall policies, automatic updates and failed systemd units.
-On hosts with an active `ssh.socket`, it checks the socket's effective listeners and looks for the drop-in under `ssh.socket.d`.
+It requires `ssh.service` with its startup drop-in and flags an active `ssh.socket`, including on Ubuntu 24.04.
+The report lists verified UDP exceptions for Tailscale and DHCP. Public TCP exceptions never apply to UDP.
 A local listener check cannot prove which ports are reachable from the internet.
 
-For non-root logins, only `sshd -T` and `nft list ruleset` use `sudo -n`. Pass `--no-sudo` to run both directly. A permission error fails the check.
+For non-root logins, the audit uses `sudo -n` for socket and process ownership, `sshd -T`, `nft list ruleset` and protected configuration files. Pass `--no-sudo` to run all probes directly. A permission error fails the check.
 Use `--known-hosts` for a different host key file, `--port` for a different SSH port and `--timeout` to change the 15-second limit for connecting and for each command.
 
 Pass `--json` to print the report to stdout for scripts. The exit code is 0 when all five checks pass, 1 for drift or failed checks and 2 for usage, connection or output errors.
