@@ -4,7 +4,7 @@ Fairtail is a Go CLI for setting up a fresh Debian 12, Debian 13 or Ubuntu
 24.04 VPS from a laptop. The goal is a Tailscale-only server with no public
 ports open by default. The same inputs produce the same configuration.
 
-**Development status** · Only help and version output work today. The
+**Development status** · The read-only preview and ACL commands work offline. The
 [specification and threat model](SPEC.md) describe the planned commands,
 including how Fairtail will test a new SSH connection before closing public SSH.
 
@@ -18,6 +18,18 @@ Then build a local binary.
 go build -o fairtail ./cmd/fairtail
 ./fairtail --version
 ```
+
+## Preview a configuration
+
+```sh
+./fairtail plan --user ops --pubkey ~/.ssh/id_ed25519.pub --tag tag:web
+./fairtail acl snippet --tag tag:web --admin autogroup:admin
+```
+
+The preview uses `100.64.0.10` and `autogroup:admin` unless you supply
+`--tailscale-ip` and `--admin`. Pass a public key file or a quoted public key.
+To open specific TCP ports, repeat `--allow-public-tcp` or pass a list such
+as `--allow-public-tcp 80,443`. Port 22 stays closed to public traffic.
 
 ## Scope
 
