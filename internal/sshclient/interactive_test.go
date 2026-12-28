@@ -2,6 +2,7 @@ package sshclient
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net"
 	"os"
@@ -99,7 +100,7 @@ func TestInteractiveTrust(t *testing.T) {
 }
 
 func TestPasswordFallback(t *testing.T) {
-	for _, name := range []string{"valid key", "rejected key", "no key", "keyboard", "echo", "wrong password"} {
+	for _, name := range []string{"valid key", "rejected key", "no key", "stale socket", "keyboard", "echo", "wrong password"} {
 		t.Run(name, func(t *testing.T) {
 			s := configuredServer(t, nil, func(cfg *ssh.ServerConfig) {
 				if name != "keyboard" && name != "echo" {
@@ -115,11 +116,20 @@ func TestPasswordFallback(t *testing.T) {
 					if err != nil || len(answers) != 1 || answers[0] != "secret" {
 						return nil, errors.New("denied")
 					}
+					if name == "keyboard" {
+						answers, err = challenge("", "PAM notice", nil, nil)
+						if err != nil || len(answers) != 0 {
+							return nil, errors.New("failed PAM notice")
+						}
+					}
 					return nil, nil
 				}
 			})
 			switch name {
 			case "valid key":
+			case "stale socket":
+				t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "missing"))
+				s.cfg.IdentityFile = ""
 			case "no key":
 				s.cfg.IdentityFile = ""
 			default:
@@ -157,7 +167,7 @@ func TestNoInteractiveCertificateTrust(t *testing.T) {
 		t.Fatal("prompted for certificate")
 		return true, nil
 	}}
-	verify, _, err := cfg.verifier("example.org:22")
+	verify, _, err := cfg.verifier(t.Context(), "example.org:22")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +176,30 @@ func TestNoInteractiveCertificateTrust(t *testing.T) {
 	}
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("created known_hosts")
+	}
+}
+
+func TestTrustGuards(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	key := signer(t, privateKey(t)).PublicKey()
+	line := knownhosts.Line([]string{"example.org"}, key)
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cfg := Config{KnownHostsFiles: []string{path}, TrustUnknownHost: func(string, net.Addr, ssh.PublicKey) (bool, error) { cancel(); return true, nil }}
+	verify, _, err := cfg.verifier(ctx, "Example.org:22")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := verify("Example.org:22", &net.TCPAddr{}, signer(t, privateKey(t)).PublicKey()); err == nil || ctx.Err() != nil {
+		t.Fatal("mixed-case mismatch reached trust prompt")
+	}
+	if err := verify("other.org:22", &net.TCPAddr{}, key); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != line {
+		t.Fatal("modified known_hosts")
 	}
 }

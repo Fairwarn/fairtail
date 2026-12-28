@@ -558,3 +558,16 @@ func TestResolved(t *testing.T) {
 		m.forbid(join, arm)
 	})
 }
+
+func TestPasswordBootstrapRequiresProofSource(t *testing.T) {
+	for _, sock := range []string{"", t.TempDir() + "/missing"} {
+		t.Setenv("SSH_AUTH_SOCK", sock)
+		m := newHost(t)
+		m.opts.SSH.IdentityFile = ""
+		m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
+		m.run("SSH proofs require")
+		if len(m.dials) != 0 {
+			t.Fatal("connected without proof credentials")
+		}
+	}
+}

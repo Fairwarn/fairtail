@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -28,6 +27,10 @@ func dialHost(ctx context.Context, cfg sshclient.Config) (sshclient.Runner, erro
 }
 
 func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
+	return runUpTerminal(args, stdout, stderr, dial, term.IsTerminal(int(os.Stdin.Fd())))
+}
+
+func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty bool) int {
 	fail := func(msg string) int { ui.New(stderr).Error(msg); return 2 }
 	var opts up.Options
 	var target, knownHosts string
@@ -105,11 +108,15 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 	if err != nil {
 		return fail(err.Error())
 	}
-	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if tty {
+		promptCtx, cancel := context.WithTimeout(ctx, opts.SSH.DialTimeout)
+		defer cancel()
 		if knownHosts == "" {
 			opts.SSH.TrustUnknownHost = func(hostname string, _ net.Addr, key ssh.PublicKey) (bool, error) {
 				fmt.Fprintf(stderr, "Verify the %s host key for %s independently: %s\nTrust and save to known_hosts? [y/N]: ", key.Type(), hostname, ssh.FingerprintSHA256(key))
-				reply, err := bufio.NewReader(os.Stdin).ReadString('\n')
+				reply, err := terminalLine(promptCtx, false)
 				switch strings.ToLower(strings.TrimSpace(reply)) {
 				case "y", "yes":
 					return true, err
@@ -119,15 +126,13 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 		}
 		opts.SSH.PromptPassword = func(prompt string) (string, error) {
 			fmt.Fprintf(stderr, "%s@%s %s", user, host, prompt)
-			password, err := term.ReadPassword(fd)
+			password, err := terminalLine(promptCtx, true)
 			fmt.Fprintln(stderr)
-			defer clear(password)
-			return string(password), err
+			return password, err
 		}
 	}
 	opts.TestSource = optsTest
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+
 	if err := up.Run(ctx, opts, dial, stdout); err != nil {
 		ui.New(stderr).Error(err.Error())
 		if errors.Is(err, up.ErrUsage) {

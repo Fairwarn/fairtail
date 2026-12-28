@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -144,6 +145,14 @@ func (b *bootstrap) validate() error {
 func (b *bootstrap) preflight(ctx context.Context) error {
 	if err := b.validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrUsage, err)
+	}
+	if b.SSH.PromptPassword != nil && b.SSH.IdentityFile == "" {
+		// A password can bootstrap the host but cannot authenticate either proof.
+		agent, err := (&net.Dialer{Timeout: b.SSH.DialTimeout}).DialContext(ctx, "unix", os.Getenv("SSH_AUTH_SOCK"))
+		if err != nil {
+			return fmt.Errorf("%w: SSH proofs require --identity or a reachable SSH_AUTH_SOCK", ErrUsage)
+		}
+		agent.Close()
 	}
 	r, err := b.dial(ctx, b.SSH)
 	if err != nil {

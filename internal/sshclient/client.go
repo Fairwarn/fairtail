@@ -90,7 +90,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	}
 
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
-	verify, algorithms, err := cfg.verifier(addr)
+	verify, algorithms, err := cfg.verifier(ctx, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -129,7 +129,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{conn: ssh.NewClient(conn, channels, requests), timeout: cfg.CommandTimeout, hostKey: hostKey}, nil
 }
 
-func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
+func (cfg Config) verifier(ctx context.Context, addr string) (ssh.HostKeyCallback, []string, error) {
 	if cfg.HostKeyCallback != nil {
 		return cfg.HostKeyCallback, cfg.HostKeyAlgorithms, nil
 	}
@@ -153,16 +153,17 @@ func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
 	}
 	algorithms := cfg.HostKeyAlgorithms
 	if len(algorithms) == 0 {
-		algorithms, err = knownHostAlgorithms(addr, check)
+		algorithms, err = knownHostAlgorithms(strings.ToLower(addr), check)
 		if err != nil {
 			return nil, nil, fmt.Errorf("inspect known_hosts: %w", err)
 		}
 	}
 	return func(addr string, remote net.Addr, key ssh.PublicKey) error {
-		if _, cert := key.(*ssh.Certificate); cert && cfg.TrustUnknownHost != nil {
-			return errors.New("cannot trust a host certificate interactively")
-		}
+		addr = strings.ToLower(addr)
 		err := check(addr, remote, key)
+		if _, cert := key.(*ssh.Certificate); cert {
+			return err
+		}
 		var mismatch *knownhosts.KeyError
 		if !errors.As(err, &mismatch) {
 			return err
@@ -176,6 +177,9 @@ func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
 				}
 				if !approve {
 					return errors.New("host key declined")
+				}
+				if err := ctx.Err(); err != nil {
+					return err
 				}
 				if err := saveHostKey(files[0], addr, key); err != nil {
 					return fmt.Errorf("save known_hosts: %w", err)
@@ -319,7 +323,15 @@ func authentication(ctx context.Context, cfg Config) (ssh.ClientAuthCallback, er
 			key = nil
 			return method, nil
 		}
-		if !publicKey || socket == "" {
+		var conn net.Conn
+		if publicKey && socket != "" {
+			var err error
+			conn, err = (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			if err != nil && prompt == nil {
+				return nil, fmt.Errorf("connect SSH_AUTH_SOCK: %w", err)
+			}
+		}
+		if conn == nil {
 			if prompt == nil {
 				return nil, nil
 			}
@@ -332,10 +344,6 @@ func authentication(ctx context.Context, cfg Config) (ssh.ClientAuthCallback, er
 				return keyboardPassword(ask), nil
 			}
 			return nil, nil
-		}
-		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		if err != nil {
-			return nil, fmt.Errorf("connect SSH_AUTH_SOCK: %w", err)
 		}
 		socket = ""
 		// Dial cancels this context on return, even on success.
@@ -360,6 +368,9 @@ func authentication(ctx context.Context, cfg Config) (ssh.ClientAuthCallback, er
 
 func keyboardPassword(ask func(string) (string, error)) ssh.AuthMethod {
 	return ssh.KeyboardInteractive(func(_, _ string, questions []string, echo []bool) ([]string, error) {
+		if len(questions) == 0 {
+			return []string{}, nil
+		}
 		if ask == nil || len(questions) != 1 || len(echo) != 1 || echo[0] || !strings.Contains(strings.ToLower(questions[0]), "password") {
 			return nil, errors.New("unsupported SSH keyboard-interactive challenge")
 		}

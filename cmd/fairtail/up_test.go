@@ -127,3 +127,29 @@ func TestUpFlagsAndFailures(t *testing.T) {
 		}
 	}
 }
+
+func TestUpTerminalGating(t *testing.T) {
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", "test-key")
+	for _, tty := range []bool{false, true} {
+		for _, flag := range []string{"", "--known-hosts", "--initial-host-key-file"} {
+			args := slices.Concat(upArgs, []string{"--identity", "id"})
+			var files []string
+			if flag != "" {
+				args = append(args, flag, "public")
+				files = []string{"public"}
+			}
+			var out bytes.Buffer
+			called := false
+			runUpTerminal(args, &out, &out, func(_ context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+				called = true
+				if (cfg.PromptPassword != nil) != tty || (cfg.TrustUnknownHost != nil) != (tty && flag == "") || !slices.Equal(cfg.KnownHostsFiles, files) {
+					t.Fatalf("tty=%t flag=%s: %+v", tty, flag, cfg)
+				}
+				return nil, errors.New("stop")
+			}, tty)
+			if !called {
+				t.Fatal(out.String())
+			}
+		}
+	}
+}
