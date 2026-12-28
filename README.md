@@ -1,56 +1,123 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/fairtail-icon-dark.svg">
-    <source media="(prefers-color-scheme: light)" srcset="assets/brand/fairtail-icon-light.svg">
-    <img src="assets/brand/fairtail-icon-light.svg" width="64" height="64" alt="Fairtail">
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/fairtail-banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/fairtail-banner-light.svg">
+    <img src="assets/brand/fairtail-banner-light.svg" width="100%" alt="Fairtail. Zero-public-port, Tailscale-only VPS hardening from your laptop.">
   </picture>
 </p>
+<p align="center">
+  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.1</code> in development
+</p>
 
-# Fairtail
+## Why Fairtail
 
-Fairtail is a Go CLI for setting up a fresh Linux VPS from a laptop.
-The goal is a Tailscale-only server with no public
-ports open by default. The same inputs produce the same configuration.
+One mistake while editing SSH or firewall rules by hand can lock you out of a fresh VPS.
+Before closing public port 22, `fairtail up` will open a new SSH session over Tailscale from your laptop and arm a 75-second rollback.
+If you lose the connection, the server will restore its previous SSH and firewall settings on its own.
 
-**Development status** · The read-only preview and ACL commands work offline. The
-[specification and threat model](SPEC.md) describe the planned commands,
-including how Fairtail will test a new SSH connection before closing public SSH.
+## Commands and quickstart
 
-## Build and test
+| Command | Status | What it does |
+| --- | --- | --- |
+| `fairtail plan` | Available now | Preview all five configuration files and the matching Tailscale policy. |
+| `fairtail acl snippet` | Available now | Print just the policy snippet and its access test. |
+| `fairtail up` | [In progress for v0.1](SPEC.md) | Set up the VPS and verify SSH access twice. |
+| `fairtail check` | [In progress for v0.1](SPEC.md) | Audit the server over Tailscale without changing it. |
 
-Run the quality gate with Go 1.27+ (minimum 1.27.5), Bash and a C compiler for the race detector.
-Then build a local binary.
+Both available commands run offline. [Build Fairtail](#build-from-source), then point `--pubkey` at your SSH public key.
+This preview allows SSH for `ops` and public traffic on TCP port 443.
 
 ```sh
-./scripts/check
+./fairtail plan --user ops --pubkey ~/.ssh/id_ed25519.pub \
+  --tag tag:web --admin group:ops --allow-public-tcp 443
+```
+
+The SSH section starts like this.
+
+```text
+--- /etc/ssh/sshd_config.d/00-fairtail.conf ---
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+AllowUsers ops
+```
+
+Omit `--allow-public-tcp` to keep all public TCP ports closed. For more than one port, repeat the flag or pass `80,443`. Public port 22 is never allowed.
+
+To preview a grant for tailnet admins, use `--test-src` to name a member who should have access.
+Replace `ops@example.org` with an admin's email address.
+
+```sh
+./fairtail acl snippet --tag tag:web --admin autogroup:admin --test-src ops@example.org
+```
+
+```json
+{
+  "tagOwners": {
+    "tag:web": ["autogroup:admin"]
+  },
+  "grants": [
+    {"src": ["autogroup:admin"], "dst": ["tag:web"], "ip": ["tcp:22"]}
+  ],
+  "tests": [
+    {"src": "ops@example.org", "accept": ["tag:web:22"]}
+  ]
+}
+```
+
+## How `fairtail up` stays lockout-safe
+
+The [v0.1 design](SPEC.md) uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.
+
+1. **Prepare the VPS.** Check the OS, systemd, privileges and inputs. Create a non-root sudo user, install your public key, set kernel options and enable security updates.
+2. **Join Tailscale.** Use a single-use key scoped to the server's tag. Delete the temporary key file after the join attempt.
+3. **Test SSH over Tailscale.** Sign in as the new user and run `id && sudo -n true`. If that fails, leave public SSH and the firewall untouched.
+4. **Arm rollback.** Save the SSH configuration and firewall rules. Start a 75-second timer with `systemd-run` and confirm it's active.
+5. **Restrict access.** Validate the proposed `sshd` and `nftables` settings, apply the firewall rules and reload SSH.
+6. **Test SSH over Tailscale again.** Open a new session and run the full audit. Cancel the timer only if every check passes.
+
+## What it configures
+
+`fairtail plan` prints the same five files that `fairtail up` will install.
+
+| File | Effect |
+| --- | --- |
+| `/etc/ssh/sshd_config.d/00-fairtail.conf` | Listens only on loopback and the Tailscale address. Allows only the chosen user with a public key. Disables root login and X11 forwarding. |
+| `/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf` | Waits for Tailscale to start and for `tailscale0` to get an IPv4 address before starting SSH. |
+| `/etc/nftables.conf` | Drops forwarded traffic and blocks incoming traffic except loopback, Tailscale, established or related traffic, ICMP and selected public TCP ports. Allows outbound traffic. |
+| `/etc/sysctl.d/99-fairtail.conf` | Enables SYN cookies and loose IPv4 reverse path filtering. Disables redirects and source routing. |
+| `/etc/apt/apt.conf.d/50unattended-upgrades-fairtail` | Checks daily for security updates and installs them without automatic reboots. |
+
+## Boundaries and roadmap
+
+v0.1 targets Debian 12, Debian 13 and Ubuntu 24.04 with systemd and nftables.
+Support for more Linux distributions is planned after v0.1.
+
+### What Fairtail will not do
+
+- Create or change cloud resources, or write to cloud APIs.
+- Edit your live Tailscale ACL.
+- Install Docker or applications.
+- Offer a `--public-ssh` mode.
+- Include a TUI or plugins.
+- Collect or send telemetry.
+
+## Build from source
+
+From the repository root, use Go 1.27.5 or later.
+
+```sh
 go build -o fairtail ./cmd/fairtail
 ./fairtail --version
 ```
 
-## Preview a configuration
+Run `./scripts/check` to check formatting, run `go vet`, test with the race detector and build the CLI. You'll need Bash and a C compiler.
 
-```sh
-./fairtail plan --user ops --pubkey ~/.ssh/id_ed25519.pub --tag tag:web
-./fairtail acl snippet --tag tag:web --admin group:ops
-```
+## Security
 
-The preview uses `100.64.0.10` and `group:ops` unless you supply
-`--tailscale-ip` and `--admin`. Pass a public key file or a quoted public key.
-To open specific TCP ports, repeat `--allow-public-tcp` or pass a list such
-as `--allow-public-tcp 80,443`. Port 22 stays closed to public traffic.
-
-Use a group defined in your policy or pass a user email to `--admin`. For
-an autogroup, supply a concrete test source, for example
-`--admin autogroup:admin --test-src ops@example.org`.
-
-## Scope
-
-Fairtail v0.1 targets only Debian 12, Debian 13 and Ubuntu 24.04.
-Support for additional Linux distributions is planned after v0.1.
-
-Fairtail uses nftables exclusively.
-It won't change cloud resources or live Tailscale policies, install applications,
-or offer a public SSH mode. There are no plugins, interactive menus or telemetry.
+Report vulnerabilities privately to [security@fairwarn.org](mailto:security@fairwarn.org).
+See [SECURITY.md](SECURITY.md) for what to include and how to remove sensitive details.
 
 ## License
 
