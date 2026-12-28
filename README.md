@@ -6,7 +6,7 @@
   </picture>
 </p>
 <p align="center">
-  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.1.0</code>
+  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.2.0</code>
 </p>
 
 Fairtail locks down a fresh Debian or Ubuntu VPS so only your Tailscale devices can reach it.
@@ -24,11 +24,10 @@ your previous SSH and firewall settings after 75 seconds if the final connection
 Download the binary for your laptop from [GitHub Releases](https://github.com/Fairwarn/fairtail/releases).
 Put it somewhere on your PATH as `fairtail`.
 
-The quickstart uses v0.2 features. Until v0.2 is released, install from the main branch
-with Go 1.27.5 or later.
+Or install with Go 1.27.5 or later.
 
 ```sh
-go install github.com/Fairwarn/fairtail/cmd/fairtail@main
+go install github.com/Fairwarn/fairtail/cmd/fairtail@v0.2.0
 ```
 
 ## Quickstart
