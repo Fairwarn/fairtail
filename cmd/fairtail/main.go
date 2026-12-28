@@ -16,6 +16,8 @@ import (
 
 const usage = `Usage: fairtail [--help | --version | version]
 
+  fairtail cloud-init [--config FILE] [--user NAME] [--pubkey FILE_OR_KEY] [--tag TAG]
+                      [--port N] [--allow-public-tcp PORTS]... [--out FILE]
   fairtail plan [--config FILE] [--out-dir DIR] [--user NAME] [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
                 [--identity FILE] [--port N]
@@ -54,6 +56,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	switch args[0] {
+	case "cloud-init":
+		return cloudInit(args[1:], stdout, stderr)
 	case "up":
 		return runUp(args[1:], stdout, stderr, dialHost)
 	case "check":

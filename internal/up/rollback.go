@@ -117,14 +117,7 @@ const prepareDropIns = `[ -d "$1" ] || install -d -m 0755 -o root -g root "$1"
 tmp=$(mktemp -- "$1/.fairtail.XXXXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 cat >"$tmp" <<'EOF'
-# Fairtail manages this file. Put custom rules in a separate file such as 10-local.nft.
-# Each .nft file loads inside table inet fairtail. For example:
-# chain input {
-#     ip saddr 192.0.2.1 drop
-# }
-# fairtail check still requires default-deny input and forward policies
-# and checks public listeners against the declared ports.
-EOF
+` + render.NFTReadme + `EOF
 chmod 0644 "$tmp"
 mv -fT -- "$tmp" "$1/00-fairtail-readme.nft"`
 

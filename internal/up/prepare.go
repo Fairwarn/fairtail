@@ -12,6 +12,7 @@ import (
 	"github.com/Fairwarn/fairtail/internal/osprofile"
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"github.com/Fairwarn/fairtail/internal/up/scripts"
 	"github.com/Fairwarn/fairtail/internal/validate"
 )
 
@@ -21,18 +22,10 @@ var account string
 //go:embed scripts/authorized_keys.sh
 var authorizedKeys string
 
-//go:embed scripts/apt.sh
-var aptHelper string
-
-//go:embed scripts/packages.sh
-var baselineScript string
-
-//go:embed scripts/tailscale.sh
-var tailscaleScript string
-
 var (
-	packages         = aptHelper + baselineScript
-	tailscalePackage = aptHelper + tailscaleScript
+	aptHelper        = scripts.APT
+	packages         = aptHelper + scripts.Packages
+	tailscalePackage = aptHelper + scripts.Tailscale
 )
 
 const defaultPackageTimeout = 5 * time.Minute
