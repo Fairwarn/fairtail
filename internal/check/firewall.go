@@ -55,7 +55,11 @@ func (a audit) firewall() (string, error) {
 	if err == nil {
 		err = firewallPolicy(rules, a.opts.AllowPublicTCP)
 	}
-	return "inet fairtail input and forward policy drop, ufw and firewalld inactive", errors.Join(err, a.firewallManagers())
+	enabled, unitErr := a.read("systemctl", "is-enabled", "nftables.service")
+	if unitErr == nil && strings.TrimSpace(enabled) != "enabled" {
+		unitErr = errors.New("nftables.service is not enabled")
+	}
+	return "nftables.service enabled, inet fairtail input and forward policy drop, ufw and firewalld inactive", errors.Join(err, unitErr, a.firewallManagers())
 }
 
 func (a audit) firewallManagers() error {
@@ -186,6 +190,9 @@ func safeRule(rule []string, chain string, allowed []int) bool {
 	}
 	if verdict != "accept" || chain != "input" {
 		return false
+	}
+	if slices.Equal(match, []string{"ip6", "saddr", "fe80::/10", "udp", "dport", "546"}) {
+		return true
 	}
 	if len(match) >= 1 && match[0] == "meta" {
 		match = match[1:]

@@ -168,14 +168,14 @@ func TestKnownHosts(t *testing.T) {
 }
 
 func TestSocketAuthentication(t *testing.T) {
-	for _, name := range []string{"socket only", "preferred fifth", "missing preference", "rejected identity", "identity first"} {
+	for _, name := range []string{"socket only", "preferred seventh", "missing preference", "rejected identity", "identity first"} {
 		t.Run(name, func(t *testing.T) {
 			s := startServer(t, nil)
 			s.cfg.HostKeyCallback = ssh.FixedHostKey(s.hostKey)
 			s.cfg.KnownHostsFiles = []string{"missing"}
 			ring := agent.NewKeyring()
-			if name == "preferred fifth" {
-				for range 4 {
+			if name == "preferred seventh" {
+				for range 6 {
 					if err := ring.Add(agent.AddedKey{PrivateKey: privateKey(t)}); err != nil {
 						t.Fatal(err)
 					}
@@ -187,7 +187,7 @@ func TestSocketAuthentication(t *testing.T) {
 			socket := filepath.Join(t.TempDir(), "sock")
 			t.Setenv("SSH_AUTH_SOCK", socket)
 			switch name {
-			case "preferred fifth":
+			case "preferred seventh":
 				s.cfg.IdentityFile = ""
 				s.cfg.PreferredPublicKey = signer(t, s.key).PublicKey()
 			case "missing preference":

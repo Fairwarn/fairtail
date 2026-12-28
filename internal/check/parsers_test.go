@@ -191,7 +191,7 @@ func TestFirewallRules(t *testing.T) {
 	for _, rule := range []string{
 		`iifname "lo" accept`, `iifname "tailscale0" accept`,
 		"ct state established,related accept", "ct state { established, related } accept",
-		"ip protocol icmp accept", "ip6 nexthdr ipv6-icmp accept", "tcp dport 443 accept",
+		"ip6 saddr fe80::/10 udp dport 546 accept", "ip protocol icmp accept", "ip6 nexthdr ipv6-icmp accept", "tcp dport 443 accept",
 		`tcp dport 80 accept comment "ufw-before-input"`, "tcp dport 8080 drop",
 	} {
 		if err := firewallPolicy(withRule(rule), allowed); err != nil {
@@ -200,6 +200,7 @@ func TestFirewallRules(t *testing.T) {
 	}
 	for _, rule := range []string{
 		"accept", "counter packets 0 bytes 0 accept", "tcp dport 22 accept", "tcp dport 8080 accept",
+		"udp dport 546 accept", "ip6 saddr ::/0 udp dport 546 accept", "ip6 saddr fe80::/10 udp dport 547 accept",
 		"udp dport 443 accept", "tcp dport { 80, 443, 8080 } accept", "tcp dport != 80 accept",
 		`iifname "eth0" accept`, `iifname != "lo" accept`, "ct state new,related accept",
 		"meta l4proto { icmp, tcp } accept", "jump other", "tcp dport vmap { 80 : accept }",

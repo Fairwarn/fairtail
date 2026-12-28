@@ -121,7 +121,7 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	if err := validate.TestSource(testSrc); err != nil {
 		return fail(err)
 	}
-	acl, err := render.ACL(tag, admin, testSrc)
+	acl, err := render.ACL(tag, admin, testSrc, 22)
 	if err != nil {
 		return fail(err)
 	}

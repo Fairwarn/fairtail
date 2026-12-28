@@ -122,7 +122,7 @@ func (b *bootstrap) validate() error {
 	if err != nil {
 		return err
 	}
-	b.acl, err = render.ACL(b.Tag, b.Admin, b.TestSource)
+	b.acl, err = render.ACL(b.Tag, b.Admin, b.TestSource, b.SSH.Port)
 	if err != nil {
 		return err
 	}
@@ -219,9 +219,9 @@ func (b *bootstrap) rollbackError(err error) error {
 func (b *bootstrap) reconnect(ctx context.Context) (sshclient.Runner, error) {
 	const delay = 250 * time.Millisecond
 	deadline := time.Now().Add(5 * time.Second)
-	for attempt := 1; ; attempt++ {
+	for {
 		r, err := b.fresh(ctx)
-		if err == nil || attempt == 6 || time.Until(deadline) <= delay {
+		if err == nil || time.Until(deadline) <= delay {
 			return r, err
 		}
 		select {

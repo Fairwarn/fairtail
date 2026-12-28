@@ -3,9 +3,9 @@
     "{{.Tag}}": ["{{.Admin}}"]
   },
   "grants": [
-    {"src": ["{{.Admin}}"], "dst": ["{{.Tag}}"], "ip": ["tcp:22"]}
+    {"src": ["{{.Admin}}"], "dst": ["{{.Tag}}"], "ip": ["tcp:{{.Port}}"]}
   ],
   "tests": [
-    {"src": "{{.TestSrc}}", "accept": ["{{.Tag}}:22"]}
+    {"src": "{{.TestSrc}}", "accept": ["{{.Tag}}:{{.Port}}"]}
   ]
 }
