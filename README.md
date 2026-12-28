@@ -1,7 +1,15 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/brand/fairtail-icon-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/brand/fairtail-icon-light.svg">
+    <img src="assets/brand/fairtail-icon-light.svg" width="64" height="64" alt="Fairtail">
+  </picture>
+</p>
+
 # Fairtail
 
-Fairtail is a Go CLI for setting up a fresh Debian 12, Debian 13 or Ubuntu
-24.04 VPS from a laptop. The goal is a Tailscale-only server with no public
+Fairtail is a Go CLI for setting up a fresh Linux VPS from a laptop.
+The goal is a Tailscale-only server with no public
 ports open by default. The same inputs produce the same configuration.
 
 **Development status** · The read-only preview and ACL commands work offline. The
@@ -37,7 +45,10 @@ an autogroup, supply a concrete test source, for example
 
 ## Scope
 
-Fairtail targets only the releases above and uses nftables exclusively.
+Fairtail v0.1 targets only Debian 12, Debian 13 and Ubuntu 24.04.
+Support for additional Linux distributions is planned after v0.1.
+
+Fairtail uses nftables exclusively.
 It won't change cloud resources or live Tailscale policies, install applications,
 or offer a public SSH mode. There are no plugins, interactive menus or telemetry.
 
