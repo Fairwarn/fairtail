@@ -14,7 +14,8 @@ func writePlan(out io.Writer, dir string, files []render.File) error {
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	for _, file := range files {
+	paths := make([]string, len(files))
+	for i, file := range files {
 		name := filepath.Base(file.Path)
 		switch file.Path {
 		case "/etc/sysctl.d/99-fairtail.conf":
@@ -22,8 +23,13 @@ func writePlan(out io.Writer, dir string, files []render.File) error {
 		case "/etc/systemd/resolved.conf.d/99-fairtail.conf":
 			name = "99-fairtail-resolved.conf"
 		}
-		path := filepath.Join(dir, name)
-		if err := writeArtifact(path, file.Content); err != nil {
+		paths[i] = filepath.Join(dir, name)
+		if err := validateDestination(paths[i]); err != nil {
+			return err
+		}
+	}
+	for i, path := range paths {
+		if err := writeArtifact(path, files[i].Content); err != nil {
 			return err
 		}
 		if _, err := fmt.Fprintln(out, path); err != nil {
@@ -33,7 +39,7 @@ func writePlan(out io.Writer, dir string, files []render.File) error {
 	return nil
 }
 
-func writeArtifact(path, content string) error {
+func validateDestination(path string) error {
 	info, err := os.Lstat(path)
 	if err == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("refusing to overwrite symlink or special file %s", path)
@@ -41,6 +47,10 @@ func writeArtifact(path, content string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
+	return nil
+}
+
+func writeArtifact(path, content string) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".fairtail-*")
 	if err != nil {
 		return err

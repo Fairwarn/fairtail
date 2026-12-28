@@ -119,15 +119,63 @@ func TestExportSymlink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, filepath.Join(dir, "00-fairtail.conf")); err != nil {
+	if err := os.Symlink(target, filepath.Join(dir, "acl-snippet.hujson")); err != nil {
 		t.Fatal(err)
 	}
 	var diag bytes.Buffer
 	if run([]string{"plan", "--config", target, "--out-dir", dir}, io.Discard, &diag) == 0 || !strings.Contains(diag.String(), "symlink") {
 		t.Fatal(&diag)
 	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+		t.Fatalf("unexpected partial export: %v, %v", entries, err)
+	}
 	after, err := os.ReadFile(target)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanProfileIdentity(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	key := filepath.Join(home, "custom.pub")
+	if err := os.WriteFile(key, []byte(publicKey), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "fairtail.toml")
+	if err := os.WriteFile(path, []byte(`user="ops"
+identity="~/custom"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var diag bytes.Buffer
+	if run([]string{"plan", "--config", path}, io.Discard, &diag) != 0 || !strings.Contains(diag.String(), key) {
+		t.Fatal(&diag)
+	}
+}
+
+func TestProfileAuthConflict(t *testing.T) {
+	path := hostProfile(t)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, []byte("auth_key_file=\"missing\"\n")...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"root@example.org", "--config", path}
+	var diag bytes.Buffer
+	called := false
+	dial := func(_ context.Context, _ sshclient.Config) (sshclient.Runner, error) {
+		called = true
+		return nil, errors.New("stop")
+	}
+	if code := runUpTerminal(args, io.Discard, &diag, dial, false); called || code != 2 || !strings.Contains(diag.String(), "only one of auth_key_env and auth_key_file") {
+		t.Fatal(code, &diag)
+	}
+	t.Setenv("OVERRIDE_KEY", "test-key")
+	diag.Reset()
+	runUpTerminal(append(args, "--auth-key-env", "OVERRIDE_KEY"), io.Discard, &diag, dial, false)
+	if !called {
+		t.Fatal(&diag)
 	}
 }

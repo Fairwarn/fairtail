@@ -61,3 +61,11 @@ func TestInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMalformedKeyRedactsSecret(t *testing.T) {
+	path := profile(t, "# profile\nauth_key: tskey-client-SECRET?ephemeral=false")
+	_, err := Load(path)
+	if err == nil || err.Error() != path+":2: expected key = value" {
+		t.Fatalf("unexpected syntax error: %v", err)
+	}
+}

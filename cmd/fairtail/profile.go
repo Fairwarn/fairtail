@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"strings"
 
 	"github.com/Fairwarn/fairtail/internal/config"
@@ -14,7 +15,8 @@ func applyProfile(fs *flag.FlagSet) error {
 	if !explicit["config"] {
 		return nil
 	}
-	values, err := config.Load(fs.Lookup("config").Value.String())
+	path := fs.Lookup("config").Value.String()
+	values, err := config.Load(path)
 	if err != nil {
 		return err
 	}
@@ -24,13 +26,16 @@ func applyProfile(fs *flag.FlagSet) error {
 	if explicit["auth-key-env"] || explicit["auth-key-file"] {
 		explicit["auth-key-env"] = true
 		explicit["auth-key-file"] = true
+	} else {
+		_, hasEnv := values["auth_key_env"]
+		_, hasFile := values["auth_key_file"]
+		if hasEnv && hasFile {
+			return fmt.Errorf("%s: specify only one of auth_key_env and auth_key_file", path)
+		}
 	}
 	for key, value := range values {
 		name := strings.ReplaceAll(key, "_", "-")
 		if explicit[name] || fs.Lookup(name) == nil {
-			continue
-		}
-		if fs.Name() == "plan" && name == "identity" {
 			continue
 		}
 		if name == "allow-public-tcp" && value == "" {

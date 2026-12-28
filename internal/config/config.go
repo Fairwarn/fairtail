@@ -40,6 +40,8 @@ func Load(path string) (map[string]string, error) {
 
 func trim(s string) string { return strings.Trim(s, " \t") }
 
+var validKey = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
 func parseLine(values map[string]string, line string) error {
 	if !utf8.ValidString(line) || strings.ContainsAny(line, "\r\x00") {
 		return errors.New("invalid profile text")
@@ -50,7 +52,7 @@ func parseLine(values map[string]string, line string) error {
 	}
 	key, raw, ok := strings.Cut(line, "=")
 	key = trim(key)
-	if !ok || key == "" {
+	if !ok || !validKey.MatchString(key) {
 		return errors.New("expected key = value")
 	}
 	if _, exists := values[key]; exists {
