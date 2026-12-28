@@ -1,6 +1,6 @@
 # Reporting a vulnerability
 
-Email contact@waynekarlo.dev privately. Include the affected tag or commit,
+Email security@fairwarn.org privately. Include the affected tag or commit,
 the operating system, steps to reproduce the issue and the impact. Remove
 credentials, private keys and identifying host details from logs. Please
 allow time for a fix before publishing details.
