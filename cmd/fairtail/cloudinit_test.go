@@ -22,6 +22,7 @@ func cloudData(t *testing.T, args ...string) string {
 	return out.String()
 }
 
+const stagePath = "/run/fairtail-cloud-init"
 const bootstrap = "/usr/local/sbin/fairtail-cloud-init.sh"
 
 func cloudFiles(t *testing.T, data string) map[string]string {
@@ -73,11 +74,11 @@ func TestCloudInit(t *testing.T) {
 			if !strings.Contains(script, "Port 2222\n"+f.Content) {
 				t.Fatal("wrong sshd template")
 			}
-		} else if files[f.Path] != f.Content {
+		} else if files[stagePath+f.Path] != f.Content {
 			t.Errorf("wrong content for %s", f.Path)
 		}
 	}
-	if files["/etc/nftables.d/00-fairtail-readme.nft"] != render.NFTReadme || !strings.Contains(script, "--advertise-tags=tag:web") {
+	if files[stagePath+"/etc/nftables.d/00-fairtail-readme.nft"] != render.NFTReadme || !strings.Contains(script, "--advertise-tags=tag:web") {
 		t.Fatal("missing readme or tag")
 	}
 	for _, v := range files {
@@ -137,9 +138,17 @@ func TestCloudInvalid(t *testing.T) {
 }
 
 func TestCloudBootstrap(t *testing.T) {
-	script := cloudFiles(t, cloudData(t, "--pubkey", publicKey))[bootstrap]
+	files := cloudFiles(t, cloudData(t, "--pubkey", publicKey))
+	script := files[bootstrap]
 	for _, tc := range []struct{ key, ip, fail, last string }{
 		{"REPLACE_WITH_TAILSCALE_AUTH_KEY", "", "", ""},
+		{"", "", "rerun", ""},
+		{"fake", "100.64.1.2", "missing", "enable --now tailscaled.service"},
+		{"fake", "100.64.1.2", "system", "enable --now tailscaled.service"},
+		{"fake", "100.64.1.2", "nologin", "enable --now tailscaled.service"},
+		{"fake", "100.64.1.2", "nokey", "enable --now tailscaled.service"},
+		{"fake", "100.64.1.2", "wrongkey", "enable --now tailscaled.service"},
+		{"fake", "100.64.1.2", "enable", "restart ssh.service"},
 		{"fake", "100.64.1.2", "join", "enable --now tailscaled.service"},
 		{"fake", "100.128.1.2", "", "enable --now tailscaled.service"},
 		{"fake", "100.64.1.256", "", "enable --now tailscaled.service"},
@@ -147,21 +156,48 @@ func TestCloudBootstrap(t *testing.T) {
 		{"fake", "100.64.1.2", "", "enable nftables.service"},
 	} {
 		dir := t.TempDir()
-		for _, path := range []string{"/run/fairtail.auth", "/etc/nftables.conf", "/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf", bootstrap} {
+		put := func(path, content string) {
+			t.Helper()
 			if err := os.MkdirAll(filepath.Dir(dir+path), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(dir+path, []byte(tc.key), 0600); err != nil {
+			if err := os.WriteFile(dir+path, []byte(content), 0600); err != nil {
 				t.Fatal(err)
 			}
 		}
-		local := strings.NewReplacer("/etc/", dir+"/etc/", "/run/", dir+"/run/", bootstrap, dir+bootstrap).Replace(script)
+		for path, content := range files {
+			put(path, content)
+		}
+		const ssh = "/etc/ssh/sshd_config.d/00-fairtail.conf"
+		const wait = "/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf"
+		for _, path := range []string{ssh, wait, "/etc/nftables.conf"} {
+			put(path, "original")
+		}
+		if tc.key != "" {
+			put("/run/fairtail.auth", tc.key)
+		}
+		if tc.fail == "wrongkey" {
+			put("/home/.ssh/authorized_keys", "wrong")
+		} else if tc.fail != "nokey" {
+			put("/home/.ssh/authorized_keys", publicKey)
+		}
+		local := strings.NewReplacer(stagePath+"/etc/", dir+stagePath+"/etc/", "/etc/", dir+"/etc/", "/run/", dir+"/run/", bootstrap, dir+bootstrap).Replace(script)
 		stubs := `
+getent() {
+    case "$FAIL" in
+        missing) return 1 ;;
+        system) uid=999 ;;
+        *) uid=1000 ;;
+    esac
+    shell=/bin/bash
+    if [ "$FAIL" = nologin ]; then shell=/usr/sbin/nologin; fi
+    echo "ops:x:$uid:1000::$PWD/home:$shell"
+}
 stat() { echo 0:0:600; }
 shred() { rm -f "$2"; }
 sed() { echo bookworm; }
 dpkg_query() { echo 'install ok installed'; }
-systemctl() { echo "$*" >>trace; }
+systemctl() { echo "$*" >>trace; [ "$FAIL:$*" != "enable:enable nftables.service" ]; }
 timeout() { shift; "$@"; }
 tailscale() {
     if [ "$1" = up ]; then [ "$FAIL" != join ]; else echo "$IP"; fi
@@ -176,10 +212,20 @@ nft() { echo "$*" >>trace; [ "$FAIL" != check ]; }
 		cmd.Env = append(os.Environ(), "FAIL="+tc.fail, "IP="+tc.ip)
 		output, err := cmd.CombinedOutput()
 		trace, _ := os.ReadFile(dir + "/trace")
-		if (err == nil) != (tc.last == "enable nftables.service") || !strings.HasSuffix(strings.TrimSpace(string(trace)), strings.ReplaceAll(tc.last, "/etc/", dir+"/etc/")) || (tc.last == "" && len(trace) > 0) {
+		if (err == nil) != (tc.last == "enable nftables.service" || tc.fail == "rerun") || !strings.HasSuffix(strings.TrimSpace(string(trace)), strings.ReplaceAll(tc.last, "/etc/", dir+"/etc/")) || (tc.last == "" && len(trace) > 0) {
 			t.Fatalf("%+v: %v %s %s", tc, err, output, trace)
 		}
-		for _, path := range []string{bootstrap, "/run/fairtail.auth"} {
+		if tc.last != "enable nftables.service" {
+			for _, path := range []string{ssh, wait, "/etc/nftables.conf"} {
+				got, err := os.ReadFile(dir + path)
+				if err != nil || string(got) != "original" {
+					t.Fatalf("%+v changed %s", tc, path)
+				}
+			}
+		} else if !strings.Contains(string(trace), "-p "+dir+"/etc/sysctl.d/99-fairtail.conf") {
+			t.Fatal("wrong sysctl scope")
+		}
+		for _, path := range []string{bootstrap, "/run/fairtail.auth", stagePath} {
 			if _, err := os.Stat(dir + path); !os.IsNotExist(err) {
 				t.Fatal("cleanup failed")
 			}

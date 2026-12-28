@@ -17,7 +17,7 @@ If you lose the connection, the server restores its previous SSH and firewall se
 
 ## Commands and quickstart
 
-All four commands are available in `v0.1.0` and verified end to end on Debian 13 (setup, reboot persistence, posture audit, and forced 75-second rollback).
+The current build includes five commands. The Debian 13 end-to-end checks for `v0.1.0` covered setup, reboot persistence, posture audit, and forced 75-second rollback.
 
 | Command | Status | What it does |
 | --- | --- | --- |

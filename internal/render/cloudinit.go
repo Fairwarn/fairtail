@@ -40,6 +40,8 @@ write_files:
 `, path, mode, base64.StdEncoding.EncodeToString([]byte(content)))
 	}
 	var ssh string
+	var paths []string
+	files = append(files, File{"/etc/nftables.d/00-fairtail-readme.nft", NFTReadme})
 	for _, f := range files {
 		if f.Path == "/etc/ssh/sshd_config.d/00-fairtail.conf" {
 			ssh = f.Content
@@ -48,10 +50,13 @@ write_files:
 			}
 			continue
 		}
-		write(f.Path, "0644", f.Content)
+		paths = append(paths, f.Path)
+		write("/run/fairtail-cloud-init"+f.Path, "0644", f.Content)
 	}
-	write("/etc/nftables.d/00-fairtail-readme.nft", "0644", NFTReadme)
-	script, err := execute("cloud-init.sh", struct{ APT, Packages, Tailscale, SSH, Tag string }{scripts.APT, scripts.Packages, scripts.Tailscale, ssh, tag})
+	script, err := execute("cloud-init.sh", struct {
+		APT, Packages, Tailscale, SSH, Tag, User, Key string
+		Paths                                         []string
+	}{scripts.APT, scripts.Packages, scripts.Tailscale, ssh, tag, config.User, key, paths})
 	if err != nil {
 		return "", err
 	}
