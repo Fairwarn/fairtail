@@ -22,9 +22,9 @@ If you lose the connection, the server will restore its previous SSH and firewal
 | `fairtail plan` | Available now | Preview all five configuration files and the matching Tailscale policy. |
 | `fairtail acl snippet` | Available now | Print just the policy snippet and its access test. |
 | `fairtail up` | [In progress for v0.1](SPEC.md) | Set up the VPS and verify SSH access twice. |
-| `fairtail check` | [In progress for v0.1](SPEC.md) | Audit the server over Tailscale without changing it. |
+| `fairtail check` | Available now | Audit the server over Tailscale without changing it. |
 
-Both available commands run offline. [Build Fairtail](#build-from-source), then point `--pubkey` at your SSH public key.
+`plan` and `acl snippet` run offline. [Build Fairtail](#build-from-source), then point `--pubkey` at your SSH public key.
 This preview allows SSH for `ops` and public traffic on TCP port 443.
 
 ```sh
@@ -65,6 +65,25 @@ Replace `ops@example.org` with an admin's email address.
   ]
 }
 ```
+
+## Audit a host
+
+Connect to a Tailscale address or name with a verified SSH host key in `~/.ssh/known_hosts`.
+Use the same public TCP exceptions you passed to `plan`.
+
+```sh
+./fairtail check ops@100.64.0.12 --identity ~/.ssh/id_ed25519 --allow-public-tcp 443
+```
+
+The audit checks TCP and UDP listeners, SSH settings, the SSH startup drop-in, firewall policies, automatic updates and failed systemd units.
+It checks that `ssh.service` is active and enabled with its startup drop-in. An active or enabled `ssh.socket` fails the audit, including on Ubuntu 24.04.
+The report lists verified UDP exceptions for Tailscale and DHCP. Public TCP exceptions never apply to UDP.
+A local listener check cannot prove which ports are reachable from the internet.
+
+For non-root logins, the audit uses `sudo -n` for socket and process ownership, `sshd -T`, `nft list ruleset` and protected configuration files. Pass `--no-sudo` to run all probes directly. A permission error fails the check.
+Use `--known-hosts` for a different host key file, `--port` for a different SSH port and `--timeout` to change the 15-second limit for connecting and for each command.
+
+Pass `--json` to print the report to stdout for scripts. The exit code is 0 when all five checks pass, 1 for drift or failed checks and 2 for usage, connection or output errors.
 
 ## How `fairtail up` stays lockout-safe
 

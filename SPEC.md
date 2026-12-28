@@ -5,7 +5,7 @@ only clients on the tailnet can connect to services remotely. An operator
 can explicitly allow individual public TCP ports other than SSH.
 
 This document describes the target behavior. The CLI currently supports
-help, version, plan and ACL snippet output.
+help, version, plan, check and ACL snippet output.
 
 ## Boundaries
 
@@ -119,6 +119,9 @@ The loopback listener lets a local Cloudflare Tunnel connect without
 additional SSH or firewall changes. Install
 `/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf` so SSH waits
 for both `tailscaled.service` and an IPv4 address on `tailscale0` at boot.
+On Ubuntu 24.04, `fairtail up` disables and stops `ssh.socket` and enables
+and starts `ssh.service` with this drop-in while rollback is armed.
+Rollback restores the previous SSH service and socket states.
 
 In `nftables.conf`, create table `inet fairtail`. Drop input by default.
 Allow loopback, established and related traffic, traffic on `tailscale0`,
@@ -129,14 +132,29 @@ and accept outbound traffic.
 
 Connect over SSH via Tailscale and perform a read-only audit.
 
-- Inspect `ss -tuln` for unexpected TCP or UDP listeners. Allow loopback,
-  the Tailscale interface and declared public TCP exceptions.
-- Inspect `sshd -T` for disabled root, password and keyboard-interactive
-  login. Verify that only loopback and the Tailscale IPv4 address are bound.
-- Confirm the SSH startup drop-in exists and `nft list ruleset` shows an
-  active default-deny input policy.
-- Check that unattended upgrades are enabled and `systemctl --failed`
-  lists no failed units.
+- Inspect `ss -H -tulnp` for TCP and UDP listeners. Allow loopback, the
+  host's `tailscale0` addresses and declared public TCP ports. Report two
+  narrow UDP exceptions after verifying the socket owner and executable.
+  Allow `tailscaled` on its WireGuard UDP port (41641 by default, configurable)
+  and `dhclient`, `systemd-networkd` or `dhcpcd` on UDP 68 or 546. Reject
+  unverified owners. `--allow-public-tcp` never applies to UDP.
+- Inspect `sshd -T` globally, for root on loopback and for the login user
+  at the Tailscale IPv4 address. Require a public key and disable root,
+  password and keyboard-interactive login. Reject `Match` blocks in the
+  main file, drop-ins and recursively included files. Reject non-empty
+  `SSHD_OPTS` in `/etc/default/ssh`. Require a Tailscale IPv4 listener
+  and allow only loopback and Tailscale addresses.
+- Require an active, enabled `ssh.service`. The `ssh.socket` unit must be
+  absent or inactive and persistently disabled or masked. Check the
+  service drop-in for `After=tailscaled.service` and an `ExecStartPre`
+  command that waits for `tailscale0`.
+- Inspect `nft list ruleset` for active default-deny input and forward
+  chains. Reject input accepts outside the baseline above, forwarded
+  accepts, UFW tables or chains, enabled UFW configuration and active firewalld.
+- Require the `unattended-upgrades` package, enabled and active timers
+  (`apt-daily.timer` and `apt-daily-upgrade.timer`),
+  positive APT periodic intervals for package list updates and unattended
+  upgrades, and no failed units in `systemctl --failed`.
 
 Print a human-readable summary or JSON with `--json`. Exit with `0` on
 success, `1` for drift or failed checks and `2` for usage or connection errors.

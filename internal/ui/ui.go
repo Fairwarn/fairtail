@@ -45,13 +45,14 @@ func (u UI) Note(s string) error {
 	_, err := fmt.Fprintln(u.out, u.style("2;37", s))
 	return err
 }
-func (u UI) Step(s string)  { fmt.Fprintln(u.out, u.style("32", "✓"), s) }
+func (u UI) Step(s string)  { u.CheckRow(s, true) }
 func (u UI) Warn(s string)  { fmt.Fprintln(u.out, u.style("33", "!"), s) }
-func (u UI) Error(s string) { fmt.Fprintln(u.out, u.style("31", "✗"), s) }
-func (u UI) CheckRow(s string, ok bool) {
+func (u UI) Error(s string) { u.CheckRow(s, false) }
+func (u UI) CheckRow(s string, ok bool) error {
+	mark := u.style("31", "✗")
 	if ok {
-		u.Step(s)
-	} else {
-		u.Error(s)
+		mark = u.style("32", "✓")
 	}
+	_, err := fmt.Fprintln(u.out, mark, s)
+	return err
 }
