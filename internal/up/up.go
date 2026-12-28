@@ -3,10 +3,12 @@
 package up
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"slices"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"github.com/Fairwarn/fairtail/internal/ui"
 	"github.com/Fairwarn/fairtail/internal/validate"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 type Dialer func(context.Context, sshclient.Config) (sshclient.Runner, error)
@@ -141,9 +144,63 @@ func (b *bootstrap) validate() error {
 	return nil
 }
 
+// A password can bootstrap the host but cannot authenticate either proof.
+func hasProofKey(ctx context.Context, cfg sshclient.Config, want ssh.PublicKey) bool {
+	if cfg.IdentityFile != "" {
+		data, err := os.ReadFile(cfg.IdentityFile)
+		if err != nil {
+			return false
+		}
+		signer, err := ssh.ParsePrivateKey(data)
+		var encrypted *ssh.PassphraseMissingError
+		if errors.As(err, &encrypted) {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+		if bytes.Equal(signer.PublicKey().Marshal(), want.Marshal()) {
+			return true
+		}
+	}
+	socket := os.Getenv("SSH_AUTH_SOCK")
+	if socket == "" {
+		return false
+	}
+	if cfg.DialTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, cfg.DialTimeout)
+		defer cancel()
+	}
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	keys, err := agent.NewClient(conn).List()
+	if err != nil {
+		return false
+	}
+	for _, key := range keys {
+		if bytes.Equal(key.Blob, want.Marshal()) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *bootstrap) preflight(ctx context.Context) error {
 	if err := b.validate(); err != nil {
 		return fmt.Errorf("%w: %v", ErrUsage, err)
+	}
+	proofKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(b.key))
+	if err != nil {
+		return err
+	}
+	if b.SSH.PromptPassword != nil && !hasProofKey(ctx, b.SSH, proofKey) {
+		return fmt.Errorf("%w: SSH proofs require the key matching --pubkey in --identity or SSH_AUTH_SOCK", ErrUsage)
 	}
 	r, err := b.dial(ctx, b.SSH)
 	if err != nil {
@@ -169,11 +226,10 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 		return errors.New(b.diagnostic(err))
 	}
 	b.tailSSH = b.SSH
+	b.tailSSH.TrustUnknownHost = nil
+	b.tailSSH.PromptPassword = nil
 	b.tailSSH.User = b.User
-	b.tailSSH.PreferredPublicKey, _, _, _, err = ssh.ParseAuthorizedKey([]byte(b.key))
-	if err != nil {
-		return err
-	}
+	b.tailSSH.PreferredPublicKey = proofKey
 	if b.TailscaleKnownHosts != "" {
 		b.tailSSH.HostKeyCallback = nil
 		b.tailSSH.HostKeyAlgorithms = nil

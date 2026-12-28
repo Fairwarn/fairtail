@@ -97,6 +97,10 @@ func TestHostKeyAlgorithms(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := startServer(t, nil, r, ec, host)
+		s.cfg.TrustUnknownHost = func(string, net.Addr, ssh.PublicKey) (bool, error) {
+			t.Error("prompted for trusted certificate")
+			return false, nil
+		}
 		s.setKnownHosts(t, "# trusted signer\n@cert-authority "+knownhosts.Line([]string{s.addr}, ca.PublicKey()))
 		s.dial(t)
 	})

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"encoding/pem"
 	"errors"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"golang.org/x/crypto/ssh"
 )
 
 var upArgs = []string{"root@example.org", "--user", "ops", "--tag", "tag:web", "--pubkey", publicKey}
@@ -103,7 +106,7 @@ func TestUpFlagsAndFailures(t *testing.T) {
 	for _, want := range []int{1, 2} {
 		var out, diag bytes.Buffer
 		r := &upRunner{t: t}
-		code := runUp(args, &out, &diag, func(_ context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+		code := runUpTerminal(args, &out, &diag, func(_ context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
 			if cfg.IdentityFile != "id" || cfg.Port != 2222 || cfg.DialTimeout != 5*time.Second || cfg.CommandTimeout != cfg.DialTimeout {
 				t.Fatal(cfg)
 			}
@@ -118,7 +121,7 @@ func TestUpFlagsAndFailures(t *testing.T) {
 				t.Fatal(cfg)
 			}
 			return nil, errors.New("verification failed hidden-file-key")
-		})
+		}, false)
 		if code != want || strings.Contains(diag.String()+out.String(), "hidden-") {
 			t.Error("unexpected exit or secret disclosure", code)
 		}
@@ -126,4 +129,53 @@ func TestUpFlagsAndFailures(t *testing.T) {
 			t.Error("failed first proof")
 		}
 	}
+}
+
+func TestUpTerminalGating(t *testing.T) {
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", "test-key")
+	identity, pub := testProofIdentity(t)
+	for _, tty := range []bool{false, true} {
+		for _, flag := range []string{"", "--known-hosts", "--initial-host-key-file"} {
+			args := slices.Concat(upArgs, []string{"--identity", identity})
+			args[len(upArgs)-1] = pub
+			var files []string
+			if flag != "" {
+				args = append(args, flag, "public")
+				files = []string{"public"}
+			}
+			var out bytes.Buffer
+			called := false
+			runUpTerminal(args, &out, &out, func(_ context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+				called = true
+				if (cfg.PromptPassword != nil) != tty || (cfg.TrustUnknownHost != nil) != (tty && flag == "") || !slices.Equal(cfg.KnownHostsFiles, files) {
+					t.Fatalf("tty=%t flag=%s: %+v", tty, flag, cfg)
+				}
+				return nil, errors.New("stop")
+			}, tty)
+			if !called {
+				t.Fatal(out.String())
+			}
+		}
+	}
+}
+
+func testProofIdentity(t *testing.T) (string, string) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "id")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+		t.Fatal(err)
+	}
+	public, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
 }

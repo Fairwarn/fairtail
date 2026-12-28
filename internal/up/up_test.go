@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -19,6 +20,7 @@ import (
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/agent"
 )
 
 const (
@@ -445,7 +447,10 @@ func newKey(t *testing.T) ssh.PublicKey {
 
 func TestPinnedHostAndReloadRetry(t *testing.T) {
 	m := newHost(t)
+	m.opts.SSH.IdentityFile, m.opts.Pubkey = testProofIdentity(t)
 	m.opts.TailscaleKnownHosts = ""
+	m.opts.SSH.TrustUnknownHost = func(string, net.Addr, ssh.PublicKey) (bool, error) { return true, nil }
+	m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
 	m.hostKey = newKey(t)
 	m.dialFailure = 3
 	m.retrySuccess = true
@@ -453,6 +458,9 @@ func TestPinnedHostAndReloadRetry(t *testing.T) {
 	m.sequence("dial 2 ops@"+ip, "2 "+probe, "dial 3 ops@"+ip, "dial 4 ops@"+ip, "4 systemctl --failed", stop)
 	other := newKey(t)
 	for _, cfg := range m.dials[1:] {
+		if cfg.TrustUnknownHost != nil || cfg.PromptPassword != nil {
+			t.Fatal("interactive proof")
+		}
 		if cfg.HostKeyCallback == nil || !slices.Equal(cfg.HostKeyAlgorithms, []string{ssh.KeyAlgoED25519}) {
 			t.Fatal("missing pin")
 		}
@@ -552,4 +560,91 @@ func TestResolved(t *testing.T) {
 		m.run("restart systemd-resolved.service")
 		m.forbid(join, arm)
 	})
+}
+
+func TestPasswordBootstrapRequiresProofSource(t *testing.T) {
+	for _, sock := range []string{"", t.TempDir() + "/missing"} {
+		t.Setenv("SSH_AUTH_SOCK", sock)
+		m := newHost(t)
+		m.opts.SSH.IdentityFile = ""
+		m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
+		m.run("SSH proofs require")
+		if len(m.dials) != 0 {
+			t.Fatal("connected without proof credentials")
+		}
+	}
+}
+
+func testProofIdentity(t *testing.T) (string, string) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "id")
+	if err := os.WriteFile(path, pem.EncodeToMemory(block), 0600); err != nil {
+		t.Fatal(err)
+	}
+	public, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
+}
+
+func TestProofKeySources(t *testing.T) {
+	for _, name := range []string{"empty agent", "wrong identity", "matching agent"} {
+		t.Run(name, func(t *testing.T) {
+			m := newHost(t)
+			m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
+			t.Setenv("SSH_AUTH_SOCK", "")
+			if name != "wrong identity" {
+				m.opts.SSH.IdentityFile = ""
+				socket := filepath.Join(t.TempDir(), "agent")
+				listener, err := net.Listen("unix", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer listener.Close()
+				t.Setenv("SSH_AUTH_SOCK", socket)
+				ring := agent.NewKeyring()
+				if name == "matching agent" {
+					pub, key, err := ed25519.GenerateKey(nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := ring.Add(agent.AddedKey{PrivateKey: key}); err != nil {
+						t.Fatal(err)
+					}
+					public, err := ssh.NewPublicKey(pub)
+					if err != nil {
+						t.Fatal(err)
+					}
+					m.opts.Pubkey = strings.TrimSpace(string(ssh.MarshalAuthorizedKey(public)))
+				}
+				go func() {
+					conn, err := listener.Accept()
+					if err != nil {
+						return
+					}
+					defer conn.Close()
+					agent.ServeAgent(ring, conn)
+				}()
+			} else {
+				m.opts.SSH.IdentityFile, _ = testProofIdentity(t)
+			}
+			if name == "matching agent" {
+				m.run("")
+				return
+			}
+			m.run("SSH proofs require")
+			if len(m.dials) != 0 {
+				t.Fatal("connected without matching proof key")
+			}
+		})
+	}
 }

@@ -102,7 +102,10 @@ Review the policy with `plan` and make sure your tailnet permits SSH to the tag 
 ```
 
 Use a single-use, tag-scoped key. `--auth-key-file` takes precedence over `FAIRTAIL_TS_AUTHKEY`. Never pass the key on the command line.
-Fairtail checks the initial host against `~/.ssh/known_hosts` or `--known-hosts`. Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
+
+On a terminal, Fairtail asks before saving an unknown host key to `~/.ssh/known_hosts`. Verify the fingerprint independently. Pass `--known-hosts` (alias `--initial-host-key-file`) to require an existing entry in a specific file. If key authentication fails, only the initial connection can prompt once for a password. Both SSH proofs require the key matching `--pubkey` in `--identity` or your SSH agent.
+
+Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
 
 Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. Set `--port` when SSH listens elsewhere; the printed connect command and policy snippet use it. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
 Exit codes are 0 for success, 1 for a failed bootstrap or proof and 2 for invalid inputs or an initial connection failure.
