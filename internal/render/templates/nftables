@@ -1,7 +1,7 @@
 #!/usr/sbin/nft -f
 
 table inet fairtail
-flush table inet fairtail
+delete table inet fairtail
 
 table inet fairtail {
     chain input {
@@ -21,6 +21,6 @@ table inet fairtail {
     chain output {
         type filter hook output priority filter; policy accept;
     }
-}
 
-include "/etc/nftables.d/*.nft"
+    include "/etc/nftables.d/*.nft"
+}

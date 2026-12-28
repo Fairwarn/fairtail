@@ -105,6 +105,10 @@ fake_nft() {
 }
 `
 			files, _ := render.Lockdown(render.Config{User: "ops", IP: ip})
+			files = append(files, render.File{Path: "/etc/nftables.d/00-fairtail-readme.nft", Content: "# managed\n"})
+			local := root + "/etc/nftables.d/10-local.nft"
+			const custom = "chain input { ip saddr 192.0.2.1 drop; }\n"
+			put(t, local, custom)
 			for _, file := range files {
 				if mode == "socket" {
 					put(t, root+file.Path, "old")
@@ -131,6 +135,9 @@ fake_nft() {
 				} else if _, err := os.Stat(root + file.Path); !os.IsNotExist(err) {
 					t.Error(file.Path, err)
 				}
+			}
+			if got := readFile(t, local); got != custom {
+				t.Fatal(got)
 			}
 			rules := "table inet fairtail\ndelete table inet fairtail\n"
 			if mode == "socket" {
@@ -245,7 +252,13 @@ func TestPrepareDropIns(t *testing.T) {
 	script := strings.Replace(prepareDropIns, "-o root -g root", "", 1)
 	shell(t, script, dir)
 	local := filepath.Join(dir, "10-local.nft")
-	const rules = "table inet local {}\n"
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0755 {
+		t.Fatal(info, err)
+	}
+	if err := os.Chmod(dir, 0750); err != nil {
+		t.Fatal(err)
+	}
+	const rules = "chain input { ip saddr 192.0.2.1 drop; }\n"
 	put(t, local, rules)
 	shell(t, script, dir)
 	if got := readFile(t, local); got != rules {
@@ -257,7 +270,7 @@ func TestPrepareDropIns(t *testing.T) {
 			t.Fatal(line)
 		}
 	}
-	for path, mode := range map[string]os.FileMode{dir: 0755, readme: 0644, local: 0600} {
+	for path, mode := range map[string]os.FileMode{dir: 0750, readme: 0644, local: 0600} {
 		info, err := os.Stat(path)
 		if err != nil || info.Mode().Perm() != mode {
 			t.Fatal(path, info, err)
