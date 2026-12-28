@@ -1,0 +1,166 @@
+# Fairtail v0.1 specification and threat model
+
+Fairtail runs on a laptop and configures a fresh VPS over SSH. By default,
+only clients on the tailnet can connect to services remotely. An operator
+can explicitly allow individual public TCP ports other than SSH.
+
+This document describes the target behavior. The initial CLI supports only
+help and version output.
+
+## Boundaries
+
+- Support Debian 12, Debian 13 and Ubuntu 24.04 with systemd and nftables.
+  Other operating systems, UFW, firewalld and legacy iptables are out of scope.
+- Leave cloud resources, DNS and live Tailscale policy alone. Print policy
+  changes for review. Never send an administrative token to the server.
+- Install only the packages needed for the baseline. Exclude application
+  runtimes, containers, web servers and databases.
+- Never offer public SSH as a final configuration. Exclude port knocking
+  and fail2ban.
+- Use plain flags and static templates embedded with `//go:embed`. No
+  interactive UI, plugin language, telemetry or remote inference.
+- Use the Go standard library and add `golang.org/x/crypto/ssh` for SSH
+  support. The initial CLI has no external dependencies.
+
+## Threat model
+
+Protect the operator's SSH access, private keys and Tailscale join key.
+Treat public network traffic, remote host identities and command inputs
+as untrusted. A bad firewall rule, broken SSH configuration or dropped
+connection during setup can also lock the operator out.
+
+Assume a trusted laptop, a fresh host, a verified SSH host key and an
+operator who controls the tailnet policy. A compromised root account or
+cloud console can change the system after setup. A local listener audit
+cannot prove that an external network blocks traffic. Tailnet policy
+determines which peers can reach the host over Tailscale.
+
+### Input and transport rules
+
+Validate inputs before making any remote change.
+
+| Input | Rule |
+| --- | --- |
+| `--user` | Match `^[a-z_][a-z0-9_-]{0,31}$` and reject root |
+| `--tag` | Match `^tag:[a-z0-9][a-z0-9-]{0,62}$` |
+| `--pubkey` | Parse the authorized key with `ssh.ParseAuthorizedKey` |
+| `--allow-public-tcp` | Accept integers from 1 to 65535 and exclude SSH |
+
+Verify SSH host keys on each connection. Keep private keys on the laptop.
+Use SFTP or stream file contents over standard input, optionally encoded
+as base64. Never interpolate user input into remote shell commands.
+Keep site-specific addresses and hostnames out of defaults and tests.
+
+## Commands
+
+### `fairtail plan`
+
+Validate the inputs and print the exact rendered SSH, systemd, nftables,
+sysctl and unattended-upgrades files along with the HuJSON policy snippet.
+Make no changes. Given the same inputs, the preview and installation must
+use identical templates.
+
+### `fairtail up <user@host>`
+
+1. **Check prerequisites.** Confirm the OS release, systemd, root or sudo
+   access and all input constraints before writing files.
+2. **Prepare the host.** Create a non-root sudo user. Set the SSH directory
+   mode to `0700` and the authorized keys file to `0600`. Install the
+   `99-fairtail.conf` sysctl settings. Enable unattended security updates
+   without automatic reboots.
+3. **Join Tailscale.** Install the official package if absent. Read a
+   single-use, tag-scoped key from `--auth-key-file` or
+   `FAIRTAIL_TS_AUTHKEY`. Stream it to a temporary file under `/run`
+   with mode `0600`. Pass the file path to `tailscale up --auth-key=file:...`
+   and delete the file immediately on success or failure. Never put the
+   key in logs, command arguments or persistent server storage. Record the
+   host's Tailscale IPv4 address.
+4. **Prove access.** From the laptop, start a fresh SSH session as the new
+   user at the Tailscale address. Check identity and privileges with
+   `id && sudo -n true`. If this fails, stop with public SSH and the
+   firewall untouched.
+5. **Arm rollback.** Save the SSH drop-ins and current nftables ruleset in
+   `/run/fairtail-rollback/`. Use `systemd-run --on-active=75s` to start
+   `fairtail-rollback.timer`. Confirm the timer is active before proceeding.
+   On expiry, restore the previous firewall and SSH configuration, remove
+   newly added drop-ins, reload systemd and reload SSH.
+6. **Restrict access.** Apply the configuration below. Run `sshd -t` and
+   `nft -c -f` on the proposed configuration before changing live services.
+   Apply the rules, enable `nftables.service` and reload SSH.
+7. **Verify again.** Open another new SSH session from the laptop over
+   Tailscale and run all the checks below. Only after every check passes,
+   stop the timer and delete the rollback directory. On failure or
+   disconnect, leave the timer and snapshots intact for automatic recovery.
+8. **Print policy.** Show the matching HuJSON snippet and its tests.
+
+### Configuration applied in step 6
+
+Write `/etc/ssh/sshd_config.d/00-fairtail.conf` with the validated user and
+Tailscale address substituted into this template.
+
+```text
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthenticationMethods publickey
+AllowUsers <user>
+X11Forwarding no
+MaxAuthTries 3
+LoginGraceTime 30
+ListenAddress 127.0.0.1
+ListenAddress <tailscale-ip>
+```
+
+The loopback listener lets a local Cloudflare Tunnel connect without
+additional SSH or firewall changes. Install
+`/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf` so SSH waits
+for both `tailscaled.service` and an IPv4 address on `tailscale0` at boot.
+
+In `nftables.conf`, create table `inet fairtail`. Drop input by default.
+Allow loopback, established and related traffic, traffic on `tailscale0`,
+ICMPv4, ICMPv6 and the requested public TCP ports. Drop forwarded traffic
+and accept outbound traffic.
+
+### `fairtail check <user@tailscale-host>`
+
+Connect over SSH via Tailscale and perform a read-only audit.
+
+- Inspect `ss -tuln` for unexpected TCP or UDP listeners. Allow loopback,
+  the Tailscale interface and declared public TCP exceptions.
+- Inspect `sshd -T` for disabled root, password and keyboard-interactive
+  login. Verify that only loopback and the Tailscale IPv4 address are bound.
+- Confirm the SSH startup drop-in exists and `nft list ruleset` shows an
+  active default-deny input policy.
+- Check that unattended upgrades are enabled and `systemctl --failed`
+  lists no failed units.
+
+Print a human-readable summary or JSON with `--json`. Exit with `0` on
+success, `1` for drift or failed checks and `2` for usage or connection errors.
+
+### `fairtail acl snippet`
+
+Render minimal HuJSON containing `tagOwners`, `grants` and `tests` for
+`--tag` and `--admin`. Leave live policy unchanged.
+
+## Delivery and verification
+
+Use short-lived branches, signed commits and focused pull requests with
+Conventional Commit titles. Squash into `main` and delete the branch.
+Run `./scripts/check` for formatting, vet, race tests and the CLI build.
+
+Implement the CLI skeleton first, then validation and rendering, SSH
+transport, read-only checks and finally bootstrap with rollback. Before
+tagging v0.1, review the security boundaries and test setup, reboot and
+forced rollback on a fresh Debian 13 VM. Use a dedicated release pull
+request. Copy its Added and Fixed sections into the annotated tag with
+`git tag -a --cleanup=verbatim -F notes.md v0.1.0` to preserve Markdown headings.
+Publish reproducible static binaries for Linux amd64 and
+arm64, Windows amd64 and macOS arm64 with SHA-256 checksums.
+
+## After v0.1
+
+Once v0.1 is tagged and verified, v0.2 can add `fairtail cloud-init` to
+emit the same baseline as `user-data.yaml`. A read-only
+`fairtail acl check <policy.hujson>` using `github.com/tailscale/hujson`
+will check tag ownership, operator access to TCP port 22 and overly broad
+grants such as `*:*`.

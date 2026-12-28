@@ -1,0 +1,53 @@
+name: CodeQL
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 3 * * 1'
+
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Read repository visibility
+        id: visibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          private=$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)
+          [[ $private == true || $private == false ]]
+          echo "private=$private" >> "$GITHUB_OUTPUT"
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: go
+          build-mode: manual
+      - run: go build ./...
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          output: results
+          # Private repositories need Advanced Security for SARIF uploads.
+          upload: ${{ steps.visibility.outputs.private == 'true' && 'never' || 'always' }}
+      - name: Check CodeQL findings without Advanced Security
+        if: steps.visibility.outputs.private == 'true'
+        run: |
+          jq -e '
+            (.runs | length > 0) and
+            all(.runs[]; (.results | type == "array") and (.results | length == 0))
+          ' results/go.sarif || {
+            jq -r '.runs[].results[] | [.ruleId, .locations[0].physicalLocation.artifactLocation.uri, .message.text] | @tsv' results/go.sarif
+            exit 1
+          }
