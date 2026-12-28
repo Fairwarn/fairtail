@@ -100,29 +100,59 @@ test "$(wc -c < "$tmp")" -eq "$3"
 chmod "$2" "$tmp"
 mv -fT -- "$tmp" "$1"`
 
-// WriteFile installs a regular file in an existing, trusted directory.
-func (c *Client) WriteFile(ctx context.Context, remotePath string, content []byte, mode os.FileMode, useSudo bool) error {
+func validateFile(remotePath string, mode os.FileMode) error {
 	if !filePath.MatchString(remotePath) || path.Clean(remotePath) != remotePath {
 		return errors.New("invalid remote file path")
 	}
 	if mode != mode.Perm() {
 		return errors.New("invalid remote file permissions")
 	}
+	return nil
+}
 
+func (c *Client) install(ctx context.Context, remotePath string, content []byte, mode os.FileMode, useSudo bool, stderr io.Writer) error {
 	argv := []string{"sh", "-c", installFile, "sh", remotePath, fmt.Sprintf("%04o", mode), strconv.Itoa(len(content))}
 	if useSudo {
 		argv = append([]string{"sudo", "-n", "--"}, argv...)
 	}
-	return c.execute(ctx, argv, bytes.NewReader(content), io.Discard, io.Discard)
+	return c.execute(ctx, argv, bytes.NewReader(content), io.Discard, stderr)
+}
+
+const maxStderr = 1024
+
+// Drain the entire stream even when the diagnostic prefix is full.
+type stderrPrefix []byte
+
+func (s *stderrPrefix) Write(p []byte) (int, error) {
+	*s = append(*s, p[:min(len(p), maxStderr-len(*s))]...)
+	return len(p), nil
+}
+
+// WriteFile installs a regular file in an existing, trusted directory.
+func (c *Client) WriteFile(ctx context.Context, remotePath string, content []byte, mode os.FileMode, useSudo bool) error {
+	if err := validateFile(remotePath, mode); err != nil {
+		return err
+	}
+	var stderr stderrPrefix
+	err := c.install(ctx, remotePath, content, mode, useSudo, &stderr)
+	if err != nil && len(stderr) > 0 {
+		return fmt.Errorf("install %s: %w: %q", remotePath, err, bytes.TrimSpace(stderr))
+	}
+	return err
 }
 
 // WriteSecretFile restricts secrets to /run and suppresses even server-supplied
-// error text. The caller must remove the file immediately after use.
+// error text. Remove the file immediately after use. If the connection drops
+// or the command is canceled, mv may already have completed. Redial and remove
+// the secret path on these errors as well.
 func (c *Client) WriteSecretFile(ctx context.Context, remotePath string, content []byte, mode os.FileMode, useSudo bool) error {
+	if err := validateFile(remotePath, mode); err != nil {
+		return err
+	}
 	if !strings.HasPrefix(remotePath, "/run/") || mode != 0600 {
 		return errors.New("secret files require a path under /run and mode 0600")
 	}
-	err := c.WriteFile(ctx, remotePath, content, mode, useSudo)
+	err := c.install(ctx, remotePath, content, mode, useSudo, io.Discard)
 	if err == nil || err == context.Canceled || err == context.DeadlineExceeded {
 		return err
 	}

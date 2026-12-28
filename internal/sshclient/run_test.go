@@ -52,6 +52,19 @@ func TestRun(t *testing.T) {
 	}
 }
 
+func TestMissingExitStatus(t *testing.T) {
+	c := startServer(t, func(ch ssh.Channel, command string) uint32 {
+		io.WriteString(ch, "partial output")
+		ch.Close() // Close before the server can send exit-status.
+		return 0
+	}).dial(t)
+	got, err := c.Run(t.Context(), "interrupted")
+	var missing *ssh.ExitMissingError
+	if !errors.As(err, &missing) || got.ExitCode != -1 || got.Stdout != "partial output" {
+		t.Fatalf("missing exit status: %+v, %v", got, err)
+	}
+}
+
 func TestCommandCancellation(t *testing.T) {
 	for _, name := range []string{"cancel", "deadline", "configured timeout"} {
 		t.Run(name, func(t *testing.T) {
@@ -110,9 +123,15 @@ func TestRejectBeforeSession(t *testing.T) {
 	if err := c.WriteFile(t.Context(), "/etc/config", nil, os.ModeSetuid|0755, true); err == nil {
 		t.Error("accepted special file mode")
 	}
-	for _, path := range []string{"/etc/key", "/runtime/key", "/run/../etc/key", "/run/"} {
+	for _, path := range []string{"/etc/key", "/runtime/key"} {
 		if err := c.WriteSecretFile(t.Context(), path, nil, 0600, false); err == nil {
 			t.Errorf("accepted secret path %q", path)
+		}
+	}
+	for _, path := range []string{"/run/../etc/key", "/run/", "/run/key\n"} {
+		err := c.WriteSecretFile(t.Context(), path, nil, 0600, false)
+		if err == nil || !strings.Contains(err.Error(), "invalid remote file path") {
+			t.Errorf("expected local path error for %q, got %v", path, err)
 		}
 	}
 	if err := c.WriteSecretFile(t.Context(), "/run/key", nil, 0644, false); err == nil {
@@ -176,6 +195,21 @@ func TestTruncatedWrite(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
 		t.Fatalf("temporary file left behind: %v, %v", entries, err)
+	}
+}
+
+func TestWriteFileStderr(t *testing.T) {
+	const reason = "sudo: a password is required"
+	c := startServer(t, func(ch ssh.Channel, command string) uint32 {
+		io.Copy(io.Discard, ch)
+		io.WriteString(ch.Stderr(), reason+strings.Repeat("x", 128*1024)+"tail")
+		return 1
+	}).dial(t)
+	err := c.WriteFile(t.Context(), "/etc/config", []byte("value"), 0644, true)
+	var exit *ssh.ExitError
+	if !errors.As(err, &exit) || !strings.Contains(err.Error(), reason) ||
+		len(err.Error()) > maxStderr+100 || strings.Contains(err.Error(), "tail") {
+		t.Fatal("expected exit error with bounded stderr")
 	}
 }
 

@@ -49,7 +49,7 @@ type handler func(ssh.Channel, string) uint32
 
 // Each test gets a fresh host, one authenticated connection and an isolated
 // home directory. Failed handshakes are expected in the verification tests.
-func startServer(t *testing.T, handle handler) *testServer {
+func startServer(t *testing.T, handle handler, extraHosts ...ssh.Signer) *testServer {
 	t.Helper()
 	t.Setenv("SSH_AUTH_SOCK", "")
 	home := t.TempDir()
@@ -73,6 +73,9 @@ func startServer(t *testing.T, handle handler) *testServer {
 		},
 	}
 	cfg.AddHostKey(host)
+	for _, signer := range extraHosts {
+		cfg.AddHostKey(signer)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
