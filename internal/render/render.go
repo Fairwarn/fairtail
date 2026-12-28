@@ -53,6 +53,7 @@ func Base() ([]File, error) {
 	return build(Config{}, []target{
 		{"sysctl", "/etc/sysctl.d/99-fairtail.conf"},
 		{"upgrades", "/etc/apt/apt.conf.d/50unattended-upgrades-fairtail"},
+		{"resolved", "/etc/systemd/resolved.conf.d/99-fairtail.conf"},
 	})
 }
 

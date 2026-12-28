@@ -21,7 +21,7 @@ All four commands are implemented. Setup, reboot and forced rollback on a fresh 
 
 | Command | Status | What it does |
 | --- | --- | --- |
-| `fairtail plan` | Available now | Preview all five configuration files and the matching Tailscale policy. |
+| `fairtail plan` | Available now | Preview all six configuration files and the matching Tailscale policy. |
 | `fairtail acl snippet` | Available now | Print just the policy snippet and its access test. |
 | `fairtail up` | Available now | Set up the VPS and verify SSH access twice. |
 | `fairtail check` | Available now | Audit the server over Tailscale without changing it. |
@@ -118,13 +118,14 @@ Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even
 
 ## What it configures
 
-`fairtail plan` prints the same five files that `fairtail up` installs.
+`fairtail plan` prints the same six files that `fairtail up` installs.
 
 | File | Effect |
 | --- | --- |
 | `/etc/ssh/sshd_config.d/00-fairtail.conf` | Listens only on loopback and the Tailscale address. Allows only the chosen user with a public key. Disables root login and X11 forwarding. |
 | `/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf` | Waits for Tailscale to start and for `tailscale0` to get an IPv4 address before starting SSH. |
 | `/etc/nftables.conf` | Drops forwarded traffic and blocks incoming traffic except loopback, Tailscale, established or related traffic, ICMP, link-local DHCPv6 replies and selected public TCP ports. Allows outbound traffic. |
+| `/etc/systemd/resolved.conf.d/99-fairtail.conf` | Disables LLMNR (TCP/UDP 5355) and mDNS (UDP 5353). Restarts systemd-resolved if active. |
 | `/etc/sysctl.d/99-fairtail.conf` | Enables SYN cookies and loose IPv4 reverse path filtering. Disables redirects and source routing. |
 | `/etc/apt/apt.conf.d/50unattended-upgrades-fairtail` | Checks daily for security updates and installs them without automatic reboots. |
 

@@ -27,7 +27,8 @@ func TestPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := invoke("plan", "--user", "ops", "--pubkey", path, "--tag", "tag:web")
-	for _, s := range []string{"--- /etc/ssh/", "--- /etc/systemd/", "--- /etc/nftables.conf ---", "--- /etc/sysctl.d/", "--- /etc/apt/", "AllowUsers ops\n", "ListenAddress 100.64.0.10\n", "group:ops", "preview placeholder"} {
+	const resolved = "--- /etc/systemd/resolved.conf.d/99-fairtail.conf ---\n[Resolve]\nLLMNR=no\nMulticastDNS=no\n"
+	for _, s := range []string{resolved, "--- /etc/ssh/", "--- /etc/systemd/", "--- /etc/nftables.conf ---", "--- /etc/sysctl.d/", "--- /etc/apt/", "AllowUsers ops\n", "ListenAddress 100.64.0.10\n", "group:ops", "preview placeholder"} {
 		if !strings.Contains(plan, s) {
 			t.Errorf("missing %q", s)
 		}

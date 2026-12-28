@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/check"
+	"github.com/Fairwarn/fairtail/internal/osprofile"
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"github.com/Fairwarn/fairtail/internal/validate"
@@ -77,9 +78,23 @@ func (b *bootstrap) prepare(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if err := b.host.run(ctx, "mkdir", "-p", "/etc/systemd/resolved.conf.d"); err != nil {
+		return fmt.Errorf("create resolved drop-in directory: %w", err)
+	}
 	for _, file := range files {
 		if err := b.host.write(ctx, file, 0644); err != nil {
 			return err
+		}
+	}
+	const resolved = "systemd-resolved.service"
+	state, err := osprofile.ActiveState(b.host.reader(ctx), resolved)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", resolved, err)
+	}
+	if state == "active" {
+		// A reload can leave existing LLMNR sockets open.
+		if err := b.host.run(ctx, "systemctl", "restart", resolved); err != nil {
+			return fmt.Errorf("restart %s: %w", resolved, err)
 		}
 	}
 	if err := b.host.run(ctx, "sysctl", "-p", "/etc/sysctl.d/99-fairtail.conf"); err != nil {
