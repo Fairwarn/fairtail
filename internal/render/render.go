@@ -81,3 +81,12 @@ func ACL(tag, admin, testSrc string, port int) (string, error) {
 		Port                int
 	}{tag, admin, testSrc, port})
 }
+
+const NFTReadme = `# Fairtail manages this file. Put custom rules in a separate file such as 10-local.nft.
+# Each .nft file loads inside table inet fairtail. For example:
+# chain input {
+#     ip saddr 192.0.2.1 drop
+# }
+# fairtail check still requires default-deny input and forward policies
+# and checks public listeners against the declared ports.
+`

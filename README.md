@@ -21,6 +21,7 @@ All four commands are available in `v0.1.0` and verified end to end on Debian 13
 
 | Command | Status | What it does |
 | --- | --- | --- |
+| `fairtail cloud-init` | Available now | Generate first-boot user-data for a fresh cloud image. |
 | `fairtail plan` | Available now | Preview all six configuration files and the matching Tailscale policy. |
 | `fairtail acl snippet` | Available now | Print just the policy snippet and its access test. |
 | `fairtail up` | Available now | Set up the VPS and verify SSH access twice. |
@@ -69,6 +70,28 @@ Replace `ops@example.org` with an admin's email address.
 ```
 
 `plan` and `acl snippet` allow SSH port 22 by default. Pass the `--port` you intend to give `fairtail up` to preview the snippet for a host that listens elsewhere.
+
+## Provision a new host with cloud-init
+
+```sh
+./fairtail cloud-init --user ops --tag tag:web --out user-data.yaml
+```
+
+Use the file as cloud-init user-data on a fresh Debian 12/13 or Ubuntu 24.04
+image with deferred file writes. This works with Proxmox, Hetzner, DigitalOcean,
+AWS or Terraform when the image has a way to fetch secrets before `runcmd`.
+Check that your tailnet permits SSH to the chosen tag and port first.
+
+Have a provider secret agent or an early boot hook write a single-use Tailscale
+auth key to `/run/fairtail.auth` as root with mode `0600`. The placeholder
+`REPLACE_WITH_TAILSCALE_AUTH_KEY` describes the expected file contents.
+Keep the key out of user-data, which cloud-init caches on disk. If you use a
+Terraform secret variable, deliver it through the secret agent.
+
+The script removes the key after joining. If the key is missing or unchanged,
+or the node fails to get a Tailscale IPv4 address, the script exits before
+activating SSH or firewall changes. Keep console access available for recovery.
+Unlike `fairtail up`, first boot has no second SSH connection to verify access.
 
 ## Reuse a host profile
 
