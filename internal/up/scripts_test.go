@@ -1,0 +1,199 @@
+package up
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/Fairwarn/fairtail/internal/render"
+)
+
+func shell(t *testing.T, script string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("sh", append([]string{"-ec", script, "sh"}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func put(t *testing.T, file, contents string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(file), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readFile(t *testing.T, file string) string {
+	t.Helper()
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func TestAuthorizedKeys(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	file := filepath.Join(dir, ".ssh", "authorized_keys")
+	put(t, file, "existing key without trailing newline")
+	shell(t, authorizedKeys, publicKey)
+	shell(t, authorizedKeys, publicKey)
+	if got := readFile(t, file); got != "existing key without trailing newline\n"+publicKey+"\n" {
+		t.Error(got)
+	}
+	for p, want := range map[string]os.FileMode{file: 0600, filepath.Dir(file): 0700} {
+		info, err := os.Stat(p)
+		if err != nil || info.Mode().Perm() != want {
+			t.Fatal(p, info, err)
+		}
+	}
+	put(t, file, publicKey+" different comment\n")
+	shell(t, authorizedKeys, publicKey)
+	if got := readFile(t, file); got != publicKey+" different comment\n" {
+		t.Error(got)
+	}
+}
+
+// Redirect all paths into a temporary tree. No command contacts systemd
+// or the kernel firewall, even when the tests run as root.
+func TestRestoreScript(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux flock and GNU coreutils")
+	}
+	for _, mode := range []string{"service", "socket"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("ROOT", root)
+			t.Setenv("MODE", mode)
+			replace := strings.NewReplacer("/etc/", "$ROOT/etc/", rollbackDir, "$ROOT/snapshot", "/usr/sbin/nft", "fake_nft", "systemctl", "fake_systemctl")
+			const stubs = `
+fake_systemctl() {
+    echo "$*" >>"$ROOT/log"
+    if [ "$1" = show ]; then
+        if [ "$3" = "ssh.$MODE" ]; then
+            printf 'ActiveState=active\nUnitFileState=enabled\n'
+        else
+            printf 'ActiveState=inactive\nUnitFileState=disabled\n'
+        fi
+    fi
+}
+fake_nft() {
+    case "$*" in
+        "list tables")
+            echo 'table ip6 nat'
+            echo 'table inet fairtail-extra'
+            if [ "$MODE" = socket ]; then echo 'table inet fairtail'; fi ;;
+        "list table inet fairtail")
+            test "$MODE" = socket || exit 1
+            echo 'table inet fairtail { chain original {} }' ;;
+        "-c -f rules.nft") cp "$3" "$ROOT/checked" ;;
+        "-f rules.nft") cp "$2" "$ROOT/live" ;;
+        *) echo "unexpected nft $*" >&2; exit 1 ;;
+    esac
+}
+`
+			files, _ := render.Lockdown(render.Config{User: "ops", IP: ip})
+			for _, file := range files {
+				if mode == "socket" {
+					put(t, root+file.Path, "old")
+				}
+			}
+			if got := shell(t, stubs+replace.Replace(snapshot), "staging"); got != mode {
+				t.Fatal(got)
+			}
+			put(t, root+"/snapshot/restore.sh", restore)
+			for _, file := range files {
+				stage := root + "/snapshot/new"
+				put(t, stage, file.Content)
+				shell(t, activate, stage, root+file.Path)
+				if readFile(t, root+file.Path) != file.Content {
+					t.Fatal(file.Path)
+				}
+			}
+			shell(t, stubs+replace.Replace(restore))
+			for _, file := range files {
+				if mode == "socket" {
+					if readFile(t, root+file.Path) != "old" {
+						t.Error(file.Path)
+					}
+				} else if _, err := os.Stat(root + file.Path); !os.IsNotExist(err) {
+					t.Error(file.Path, err)
+				}
+			}
+			rules := "table inet fairtail\ndelete table inet fairtail\n"
+			if mode == "socket" {
+				rules += "table inet fairtail { chain original {} }\n"
+			}
+			for _, file := range []string{"checked", "live"} {
+				if got := readFile(t, root+"/"+file); got != rules {
+					t.Error(file, got)
+				}
+			}
+			log := readFile(t, root+"/log")
+			for _, cmd := range []string{"daemon-reload", "enable ssh." + mode, "restart ssh." + mode, "disable nftables.service"} {
+				if !strings.Contains(log, cmd) {
+					t.Errorf("%s missing from %s", cmd, log)
+				}
+			}
+		})
+	}
+}
+
+func TestRollbackState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	const stubs = `
+systemctl() {
+    case "$4" in
+        fairtail-rollback.timer) echo "$TIMER" ;;
+        fairtail-rollback.service) echo "$SERVICE" ;;
+        *) exit 1 ;;
+    esac
+}
+`
+	for _, tc := range []struct {
+		timer, service string
+		dir            bool
+		want           string
+	}{
+		{"inactive", "inactive", false, "clear"},
+		{"inactive", "inactive", true, "stale"},
+		{"inactive", "failed", false, "stale"},
+		{"active", "inactive", true, "busy"},
+		{"inactive", "active", true, "busy"},
+	} {
+		t.Setenv("TIMER", tc.timer)
+		t.Setenv("SERVICE", tc.service)
+		dir := t.TempDir()
+		if !tc.dir {
+			dir += "/absent"
+		}
+		t.Setenv("SNAPSHOT", dir)
+		if got := shell(t, stubs+strings.ReplaceAll(rollbackState, rollbackDir, `"$SNAPSHOT"`)); got != tc.want {
+			t.Errorf("%+v: got %s", tc, got)
+		}
+	}
+}
+
+func TestAPTLockTimeout(t *testing.T) {
+	for _, script := range []string{packages, tailscalePackage} {
+		for line := range strings.SplitSeq(script, "\n") {
+			if strings.Contains(line, "apt-get ") && !strings.Contains(line, "apt-get -o DPkg::Lock::Timeout=60 ") {
+				t.Error(line)
+			}
+		}
+	}
+}

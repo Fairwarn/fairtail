@@ -55,18 +55,34 @@ func (a audit) firewall() (string, error) {
 	if err == nil {
 		err = firewallPolicy(rules, a.opts.AllowPublicTCP)
 	}
+	return "inet fairtail input and forward policy drop, ufw and firewalld inactive", errors.Join(err, a.firewallManagers())
+}
+
+func (a audit) firewallManagers() error {
 	state, stateErr := osprofile.ActiveState(a.read, "firewalld.service")
 	if stateErr == nil && state != "inactive" {
 		stateErr = fmt.Errorf("conflicting firewall manager firewalld.service state %q", state)
 	}
-	return "inet fairtail input and forward policy drop, ufw and firewalld inactive", errors.Join(err, a.ufwConfig(), stateErr)
+	return errors.Join(a.ufwConfig(), stateErr)
 }
 
-func firewallPolicy(output string, allowed []int) error {
+// Preflight rejects conflicts before bootstrap changes any files. The
+// caller supplies a privileged reader so protected includes are checked.
+func Preflight(read osprofile.Read) error {
+	a := audit{read: read}
+	rules, err := read("/usr/sbin/nft", "list", "ruleset")
+	if err != nil {
+		return fmt.Errorf("nft and kernel nf_tables support required: %w", err)
+	}
+	_, err = firewallTokens(rules)
+	return errors.Join(err, a.firewallManagers(), a.matchBlocks(), a.sshDefaults(), a.failedUnits())
+}
+
+func firewallTokens(output string) ([]string, error) {
 	var tokens []string
 	for _, token := range nftToken.FindAllString(output, -1) {
 		if token == `"` {
-			return errors.New("malformed nft ruleset")
+			return nil, errors.New("malformed nft ruleset")
 		}
 		if !strings.HasPrefix(token, "#") {
 			tokens = append(tokens, token)
@@ -77,8 +93,16 @@ func firewallPolicy(output string, allowed []int) error {
 			continue
 		}
 		if (tokens[i-2] == "chain" || i >= 3 && tokens[i-3] == "table") && strings.HasPrefix(strings.ToLower(strings.Trim(tokens[i-1], `"`)), "ufw") {
-			return fmt.Errorf("conflicting UFW table or chain %q", tokens[i-1])
+			return nil, fmt.Errorf("conflicting UFW table or chain %q", tokens[i-1])
 		}
+	}
+	return tokens, nil
+}
+
+func firewallPolicy(output string, allowed []int) error {
+	tokens, err := firewallTokens(output)
+	if err != nil {
+		return err
 	}
 	table := block(tokens, []string{"table", "inet", "fairtail"})
 	if table == nil {

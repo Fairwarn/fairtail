@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -63,8 +64,16 @@ func shellCommand(argv []string) string {
 	return strings.Join(words, " ")
 }
 
+type commandTimeoutKey struct{}
+
+// WithCommandTimeout overrides the connection's default for a single
+// operation. An earlier deadline on the parent context still wins.
+func WithCommandTimeout(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithValue(ctx, commandTimeoutKey{}, true), timeout)
+}
+
 func (c *Client) execute(ctx context.Context, argv []string, stdin io.Reader, stdout, stderr io.Writer) error {
-	if c.timeout > 0 {
+	if c.timeout > 0 && ctx.Value(commandTimeoutKey{}) == nil {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.timeout)
 		defer cancel()

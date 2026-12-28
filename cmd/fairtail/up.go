@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"github.com/Fairwarn/fairtail/internal/ui"
+	"github.com/Fairwarn/fairtail/internal/up"
+	"github.com/Fairwarn/fairtail/internal/validate"
+)
+
+func dialHost(ctx context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+	return sshclient.Dial(ctx, cfg)
+}
+
+func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
+	fail := func(msg string) int { ui.New(stderr).Error(msg); return 2 }
+	var opts up.Options
+	var target, knownHosts string
+	f := flag.NewFlagSet("up", flag.ContinueOnError)
+	f.SetOutput(io.Discard)
+	f.StringVar(&opts.User, "user", "", "non-root login")
+	f.StringVar(&opts.Pubkey, "pubkey", "", "public key or file")
+	f.StringVar(&opts.Tag, "tag", "", "Tailscale tag")
+	f.StringVar(&opts.Admin, "admin", "group:ops", "administrator principal")
+	f.StringVar(&opts.TestSource, "test-src", "", "policy test user or group")
+	f.StringVar(&opts.AuthKeyFile, "auth-key-file", "", "single-use Tailscale auth key file")
+	f.StringVar(&opts.SSH.IdentityFile, "identity", "", "private key file")
+	f.StringVar(&knownHosts, "known-hosts", "", "verified host keys")
+	f.StringVar(&opts.TailscaleKnownHosts, "tailscale-known-hosts", "", "verified keys for the Tailscale address")
+	f.IntVar(&opts.SSH.Port, "port", 22, "SSH port")
+	f.DurationVar(&opts.SSH.DialTimeout, "timeout", 2*time.Minute, "timeout for connecting and for each command")
+	f.DurationVar(&opts.Rollback, "rollback", up.DefaultRollback, "rollback delay")
+	f.Func("allow-public-tcp", "public TCP ports", func(value string) error {
+		opts.AllowPublicTCP = append(opts.AllowPublicTCP, value)
+		return nil
+	})
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		target, args = args[0], args[1:]
+	}
+	// Flag errors can quote an argument. Never echo anything supplied on
+	// the command line, even when someone tries --auth-key by mistake.
+	err := f.Parse(args)
+	if err == flag.ErrHelp {
+		fmt.Fprintln(stdout, usage)
+		return 0
+	}
+	if err != nil {
+		return fail("invalid up flags. Use --auth-key-file or FAIRTAIL_TS_AUTHKEY for the Tailscale key")
+	}
+	if f.NArg() == 1 && target == "" {
+		target = f.Arg(0)
+	} else if f.NArg() != 0 {
+		return fail(usage)
+	}
+	user, host, _ := strings.Cut(target, "@")
+	host, ok := parseHost(host)
+	if !ok || (user != "root" && validate.Username(user) != nil) {
+		return fail("up requires user@host")
+	}
+	opts.SSH.User, opts.SSH.Host = user, host
+	if opts.SSH.Port < 1 || opts.SSH.Port > 65535 {
+		return fail("--port must be between 1 and 65535")
+	}
+	if opts.SSH.DialTimeout <= 0 {
+		return fail("--timeout must be positive")
+	}
+	if opts.Rollback < 15*time.Second {
+		return fail("--rollback must be at least 15s")
+	}
+	opts.SSH.CommandTimeout = opts.SSH.DialTimeout
+	if knownHosts != "" {
+		opts.SSH.KnownHostsFiles = []string{knownHosts}
+	}
+	optsTest := opts.Admin
+	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "timeout" {
+			opts.PackageTimeout = opts.SSH.DialTimeout
+		}
+		if flag.Name == "test-src" {
+			optsTest = opts.TestSource
+		}
+		if flag.Name == "auth-key-file" && opts.AuthKeyFile == "" {
+			err = errors.New("--auth-key-file requires a path")
+		}
+	})
+	if err != nil {
+		return fail(err.Error())
+	}
+	opts.TestSource = optsTest
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := up.Run(ctx, opts, dial, stdout); err != nil {
+		ui.New(stderr).Error(err.Error())
+		if errors.Is(err, up.ErrUsage) {
+			return 2
+		}
+		return 1
+	}
+	return 0
+}

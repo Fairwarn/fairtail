@@ -65,6 +65,20 @@ func TestMissingExitStatus(t *testing.T) {
 	}
 }
 
+func TestCommandTimeoutOverride(t *testing.T) {
+	s := startServer(t, func(ssh.Channel, string) uint32 { return 0 })
+	s.cfg.CommandTimeout = time.Nanosecond
+	c := s.dial(t)
+	ctx, cancel := WithCommandTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if _, err := c.Run(ctx, "longer"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Run(t.Context(), "normal"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
 func TestCommandCancellation(t *testing.T) {
 	for _, name := range []string{"cancel", "deadline", "configured timeout"} {
 		t.Run(name, func(t *testing.T) {

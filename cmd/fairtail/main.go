@@ -16,6 +16,11 @@ const usage = `Usage: fairtail [--help | --version | version]
 
   fairtail plan --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
+  fairtail up USER@HOST --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
+              [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--auth-key-file FILE]
+              [--identity FILE] [--known-hosts FILE] [--tailscale-known-hosts FILE]
+              [--port N] [--timeout DURATION] [--rollback DURATION]
+              Supply the join key via --auth-key-file or FAIRTAIL_TS_AUTHKEY.
   fairtail check USER@HOST [--identity FILE] [--known-hosts FILE] [--port N]
                  [--allow-public-tcp PORTS]... [--json] [--timeout DURATION] [--no-sudo]
   fairtail acl snippet --tag TAG --admin PRINCIPAL [--test-src PRINCIPAL]
@@ -43,6 +48,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	switch args[0] {
+	case "up":
+		return runUp(args[1:], stdout, stderr, dialHost)
 	case "check":
 		return runCheck(args[1:], stdout, stderr, auditHost)
 	case "plan":
