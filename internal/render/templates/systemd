@@ -1,5 +1,5 @@
 [Unit]
-Requires=tailscaled.service
+Wants=tailscaled.service
 After=tailscaled.service
 
 [Service]

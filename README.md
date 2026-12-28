@@ -23,13 +23,17 @@ go build -o fairtail ./cmd/fairtail
 
 ```sh
 ./fairtail plan --user ops --pubkey ~/.ssh/id_ed25519.pub --tag tag:web
-./fairtail acl snippet --tag tag:web --admin autogroup:admin
+./fairtail acl snippet --tag tag:web --admin group:ops
 ```
 
-The preview uses `100.64.0.10` and `autogroup:admin` unless you supply
+The preview uses `100.64.0.10` and `group:ops` unless you supply
 `--tailscale-ip` and `--admin`. Pass a public key file or a quoted public key.
 To open specific TCP ports, repeat `--allow-public-tcp` or pass a list such
 as `--allow-public-tcp 80,443`. Port 22 stays closed to public traffic.
+
+Use a group defined in your policy or pass a user email to `--admin`. For
+an autogroup, supply a concrete test source, for example
+`--admin autogroup:admin --test-src ops@example.org`.
 
 ## Scope
 

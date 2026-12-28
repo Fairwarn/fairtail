@@ -1,11 +1,15 @@
 package validate
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/ssh"
 )
 
 func TestInputs(t *testing.T) {
@@ -21,8 +25,8 @@ func TestInputs(t *testing.T) {
 			[]string{"tag:0", "tag:a-b", "tag:" + strings.Repeat("a", 63)},
 			[]string{"tag:", "ops", "tag:-a", "tag:Ops", "tag:a_b", "tag:" + strings.Repeat("a", 64)}},
 		{"admin", Admin,
-			[]string{"autogroup:admin", "group:ops-team", "ops+team@example.org", "ops"},
-			[]string{"group:", "*", "a@b@c", "autogroup:member", "ops\tuser", "ops\\", "a\x00b", "a\u2028b"}},
+			[]string{"autogroup:admin", "group:ops-team", "ops+team@example.org", "autogroup:member"},
+			[]string{"group:", "*", "a@b@c", "ops", "0.0.0.0", "autogroup:", "ops\tuser", "ops\\", "a\x00b", "a\u2028b"}},
 		{"ip", TailscaleIP,
 			[]string{"100.64.0.0", "100.127.255.255"},
 			[]string{"100.63.255.255", "100.128.0.0", "100.64.0.1/32", "::ffff:100.64.0.1", "::1", "100.64.0.999"}},
@@ -72,5 +76,23 @@ func TestPublicKey(t *testing.T) {
 				t.Errorf("unexpected result for %q (input %q)", arg, s)
 			}
 		}
+	}
+}
+
+func TestRejectCertificate(t *testing.T) {
+	_, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &ssh.Certificate{Key: signer.PublicKey(), CertType: ssh.UserCert, ValidPrincipals: []string{"ops"}, ValidBefore: ssh.CertTimeInfinity}
+	if err := cert.SignCert(rand.Reader, signer); err != nil {
+		t.Fatal(err)
+	}
+	if err := PublicKey(string(ssh.MarshalAuthorizedKey(cert))); err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("unexpected result: %v", err)
 	}
 }

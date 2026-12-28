@@ -45,6 +45,6 @@ func Files(config Config) ([]File, error) {
 	return out, nil
 }
 
-func ACL(tag, admin string) (string, error) {
-	return execute("acl", struct{ Tag, Admin string }{tag, admin})
+func ACL(tag, admin, testSrc string) (string, error) {
+	return execute("acl", struct{ Tag, Admin, TestSrc string }{tag, admin, testSrc})
 }

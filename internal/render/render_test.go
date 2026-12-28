@@ -29,7 +29,7 @@ func TestFiles(t *testing.T) {
 				"ListenAddress 100.64.0.42",
 			}},
 			{"/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf", []string{
-				"Requires=tailscaled.service",
+				"Wants=tailscaled.service",
 				"After=tailscaled.service",
 				"ExecStartPre=",
 				"until ip -4 -o addr show dev tailscale0",
@@ -52,6 +52,8 @@ func TestFiles(t *testing.T) {
 				"accept_source_route = 0",
 			}},
 			{"/etc/apt/apt.conf.d/50unattended-upgrades-fairtail", []string{
+				`APT::Periodic::Update-Package-Lists "1";`,
+				`APT::Periodic::Unattended-Upgrade "1";`,
 				"#clear Unattended-Upgrade::Allowed-Origins;",
 				"label=Debian-Security",
 				"origin=Ubuntu,archive=${distro_codename}-security",
@@ -79,7 +81,7 @@ func TestFiles(t *testing.T) {
 }
 
 func TestACL(t *testing.T) {
-	got, err := ACL("tag:web", "group:ops")
+	got, err := ACL("tag:web", "group:ops", "group:ops")
 	const want = `{
   "tagOwners": {
     "tag:web": ["group:ops"]

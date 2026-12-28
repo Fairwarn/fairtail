@@ -13,12 +13,16 @@ type UI struct {
 }
 
 func New(out io.Writer) UI {
-	info, err := os.Stdout.Stat()
+	f, ok := out.(*os.File)
+	if !ok || f.Name() == os.DevNull {
+		return UI{out: out}
+	}
+	info, err := f.Stat()
 	return UI{out, enabled(err == nil && info.Mode()&os.ModeCharDevice != 0)}
 }
 
 func enabled(terminal bool) bool {
-	_, disabled := os.LookupEnv("NO_COLOR")
+	disabled := os.Getenv("NO_COLOR") != ""
 	return terminal && !disabled && os.Getenv("TERM") != "dumb"
 }
 
@@ -29,12 +33,21 @@ func (u UI) style(code, s string) string {
 	return "\033[" + code + "m" + s + "\033[0m"
 }
 
-func (u UI) Header(s string)        { fmt.Fprintln(u.out, u.style("1", s)) }
-func (u UI) FileHeader(path string) { fmt.Fprintln(u.out, "\n"+u.style("2;37", "--- "+path+" ---")) }
-func (u UI) Note(s string)          { fmt.Fprintln(u.out, u.style("2;37", s)) }
-func (u UI) Step(s string)          { fmt.Fprintln(u.out, u.style("32", "✓"), s) }
-func (u UI) Warn(s string)          { fmt.Fprintln(u.out, u.style("33", "!"), s) }
-func (u UI) Error(s string)         { fmt.Fprintln(u.out, u.style("31", "✗"), s) }
+func (u UI) Header(s string) error {
+	_, err := fmt.Fprintln(u.out, u.style("1", s))
+	return err
+}
+func (u UI) FileHeader(path string) error {
+	_, err := fmt.Fprintln(u.out, "\n"+u.style("2;37", "--- "+path+" ---"))
+	return err
+}
+func (u UI) Note(s string) error {
+	_, err := fmt.Fprintln(u.out, u.style("2;37", s))
+	return err
+}
+func (u UI) Step(s string)  { fmt.Fprintln(u.out, u.style("32", "✓"), s) }
+func (u UI) Warn(s string)  { fmt.Fprintln(u.out, u.style("33", "!"), s) }
+func (u UI) Error(s string) { fmt.Fprintln(u.out, u.style("31", "✗"), s) }
 func (u UI) CheckRow(s string, ok bool) {
 	if ok {
 		u.Step(s)
