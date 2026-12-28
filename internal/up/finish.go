@@ -24,10 +24,16 @@ func (b *bootstrap) finish() error {
 	}
 	if id := b.tailSSH.IdentityFile; id != "" {
 		home, _ := os.UserHomeDir()
-		arg, config := id, id
+		config, err := filepath.Abs(id)
+		if err != nil {
+			return fmt.Errorf("resolve SSH identity: %w", err)
+		}
+		arg := id
 		if !simplePath.MatchString(id) {
 			arg = "'" + strings.ReplaceAll(id, "'", "'\\''") + "'"
-			config = fmt.Sprintf("%q", strings.ReplaceAll(id, "%", "%%"))
+		}
+		if !simplePath.MatchString(config) {
+			config = fmt.Sprintf("%q", strings.ReplaceAll(config, "%", "%%"))
 		}
 		if id != filepath.Join(home, ".ssh", "id_ed25519") && id != filepath.Join(home, ".ssh", "id_rsa") {
 			cmd += " -i " + arg

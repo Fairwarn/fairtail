@@ -102,10 +102,9 @@ func (c *Client) execute(ctx context.Context, argv []string, stdin io.Reader, st
 					_ = session.Signal(ssh.SIGTERM)
 					c.Close()
 				})
-			} else {
-				session.Close()
-				return ctx.Err()
 			}
+			// Even if the first cancellation callback is already closing
+			// the connection, join both output copiers before returning.
 			err = session.Wait()
 		}
 		session.Close()

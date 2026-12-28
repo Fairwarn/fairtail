@@ -252,3 +252,13 @@ func TestGuidedUp(t *testing.T) {
 		t.Fatal("ignored cancellation")
 	}
 }
+
+func TestMissingCustomAuthKeyEnv(t *testing.T) {
+	t.Setenv("MY_KEY", "")
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", "unused")
+	var diag bytes.Buffer
+	code := runUpTerminal(slices.Concat(upArgs, []string{"--auth-key-env", "MY_KEY"}), &bytes.Buffer{}, &diag, nil, false)
+	if code != 2 || !strings.Contains(diag.String(), "MY_KEY") || strings.Contains(diag.String(), "FAIRTAIL_TS_AUTHKEY") {
+		t.Fatal(code, diag.String())
+	}
+}

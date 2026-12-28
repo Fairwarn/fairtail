@@ -113,7 +113,7 @@ On a terminal, Fairtail asks before saving an unknown host key to `~/.ssh/known_
 
 Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
 
-Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. Set `--port` when SSH listens elsewhere; the printed connect command and policy snippet use it. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
+Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. Browser login allows at least five minutes, even with a shorter command timeout. Set `--port` when SSH listens elsewhere; the printed connect command and policy snippet use it. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
 Exit codes are 0 for success, 1 for a failed bootstrap or proof and 2 for invalid inputs or an initial connection failure.
 
 Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.

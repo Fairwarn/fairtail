@@ -3,9 +3,12 @@ package up
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const link = "https://login.tailscale.com/a/Az_09-"
@@ -43,7 +46,8 @@ func TestBrowserJoin(t *testing.T) {
 		m.opts.AllowBrowser = true
 		m.opts.Tag = tag
 		wantLinks := 0
-		cmd := "tailscale up"
+		m.opts.SSH.CommandTimeout = time.Minute
+		cmd := "tailscale up --timeout=5m0s"
 		if tag != "" {
 			wantLinks = 1
 			cmd += " --advertise-tags=" + tag
@@ -51,7 +55,7 @@ func TestBrowserJoin(t *testing.T) {
 		}
 		out := m.run("")
 		m.sequence(cmd, "tailscale ip -4", probe, arm, applyNFT, stop)
-		if strings.Contains(strings.Join(m.log, " "), "--auth-key") || strings.Contains(out, "ignored") || strings.Count(out, link) != wantLinks {
+		if strings.Contains(strings.Join(m.log, " "), "--auth-key") || strings.Contains(out, "ignored") || strings.Count(out, link) != wantLinks || strings.Count(out, "Tailscale admin console") != wantLinks {
 			t.Fatal(out)
 		}
 	}
@@ -89,5 +93,48 @@ func TestDefaultIdentity(t *testing.T) {
 	}
 	if !strings.HasPrefix(out.String(), "ssh ops@"+ip+"\n") || strings.Contains(out.String(), "Port ") || !strings.Contains(out.String(), "IdentityFile "+b.tailSSH.IdentityFile) {
 		t.Fatal(out.String())
+	}
+}
+
+type interruptedLogin struct {
+	*session
+	err error
+}
+
+func (r interruptedLogin) RunStream(ctx context.Context, out, diag io.Writer, args ...string) error {
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) < 6*time.Minute || strings.Join(args, " ") != "tailscale up --timeout=7m0s" {
+		r.t.Fatal(args, deadline)
+	}
+	io.WriteString(diag, link)
+	return r.err
+}
+
+func TestInterruptedLogin(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded, errors.New("lost connection")} {
+		var out bytes.Buffer
+		b := bootstrap{out: &out}
+		b.SSH.CommandTimeout = 7 * time.Minute
+		b.host.runner = interruptedLogin{&session{machine: newHost(t)}, cause}
+		err := b.browserLogin(t.Context())
+		if err == nil || out.Len() != 0 {
+			t.Fatal(err, out.String())
+		}
+		if cause == context.DeadlineExceeded && (!errors.Is(err, cause) || !strings.Contains(err.Error(), "timed out")) {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRelativeIdentity(t *testing.T) {
+	var out bytes.Buffer
+	b := bootstrap{out: &out}
+	b.tailSSH.IdentityFile = "keys/id"
+	path, err := filepath.Abs("keys/id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.finish(); err != nil || !strings.Contains(out.String(), "IdentityFile "+path+"\n") {
+		t.Fatal(err, out.String())
 	}
 }

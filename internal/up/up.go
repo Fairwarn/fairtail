@@ -154,6 +154,10 @@ func (b *bootstrap) validateInputs() error {
 	if b.secret != "" {
 		return nil
 	}
+	name := b.AuthKeyEnv
+	if name == "" {
+		name = "FAIRTAIL_TS_AUTHKEY"
+	}
 	if b.AuthKeyFile != "" {
 		data, err := os.ReadFile(b.AuthKeyFile)
 		if err != nil {
@@ -161,17 +165,13 @@ func (b *bootstrap) validateInputs() error {
 		}
 		b.secret = strings.TrimSpace(string(data))
 	} else {
-		name := b.AuthKeyEnv
-		if name == "" {
-			name = "FAIRTAIL_TS_AUTHKEY"
-		}
 		b.secret = strings.TrimSpace(os.Getenv(name))
 		if b.secret == "" && b.AllowBrowser {
 			return nil
 		}
 	}
 	if b.secret == "" || strings.IndexFunc(b.secret, unicode.IsSpace) >= 0 || strings.ContainsRune(b.secret, 0) {
-		return errors.New("supply one non-empty Tailscale key via --auth-key-file or FAIRTAIL_TS_AUTHKEY")
+		return fmt.Errorf("supply one non-empty Tailscale key via --auth-key-file or %q", name)
 	}
 	return nil
 }

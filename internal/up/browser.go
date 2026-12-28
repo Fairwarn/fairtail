@@ -8,7 +8,10 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
+
+	"github.com/Fairwarn/fairtail/internal/sshclient"
 )
 
 var loginURL = regexp.MustCompile(`^https://login\.tailscale\.com/a/[A-Za-z0-9_-]+$`)
@@ -57,7 +60,10 @@ func (b *bootstrap) browserLogin(ctx context.Context) error {
 	if !ok {
 		return errors.New("browser login requires streaming SSH")
 	}
-	args := []string{"tailscale", "up"}
+	timeout := max(5*time.Minute, b.SSH.CommandTimeout)
+	ctx, cancel := sshclient.WithCommandTimeout(ctx, timeout)
+	defer cancel()
+	args := []string{"tailscale", "up", "--timeout=" + timeout.String()}
 	if b.Tag != "" {
 		args = append(args, "--advertise-tags="+b.Tag)
 	}
@@ -66,17 +72,25 @@ func (b *bootstrap) browserLogin(ctx context.Context) error {
 	}
 	var once sync.Once
 	show := func(url string) {
-		once.Do(func() { fmt.Fprintf(b.out, "Open this link in your browser and click Connect:\n  %s\n", url) })
+		once.Do(func() {
+			fmt.Fprintf(b.out, "Open this link in your browser and click Connect:\n  %s\nIf your tailnet requires device approval, approve this node in the Tailscale admin console.\n", url)
+		})
 	}
 	stdout, stderr := loginLines{show: show}, loginLines{show: show}
 	err := runner.RunStream(ctx, &stdout, &stderr, args...)
-	stdout.flush()
-	stderr.flush()
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return err
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("Tailscale browser login timed out: %w. Retry with a longer --timeout", context.DeadlineExceeded)
+	}
+	if errors.Is(err, context.Canceled) {
+		return context.Canceled
 	}
 	if err != nil {
 		return errors.New("tailscale up failed")
 	}
+	stdout.flush()
+	stderr.flush()
 	return nil
 }

@@ -291,3 +291,29 @@ func TestRunStream(t *testing.T) {
 type streamNotice chan string
 
 func (ch streamNotice) Write(p []byte) (int, error) { ch <- string(p); return len(p), nil }
+
+type cancelOnOutput struct {
+	cancel context.CancelFunc
+	buffer bytes.Buffer
+}
+
+func (w *cancelOnOutput) Write(p []byte) (int, error) {
+	w.cancel()
+	// Leave the copier active while the cancellation callback closes SSH.
+	time.Sleep(10 * time.Millisecond)
+	return w.buffer.Write(p)
+}
+
+func TestRunStreamWaitsForFirstWriteOnCancel(t *testing.T) {
+	c := startServer(t, func(ch ssh.Channel, _ string) uint32 {
+		io.WriteString(ch, "first")
+		return 0
+	}).dial(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	out := &cancelOnOutput{cancel: cancel}
+	err := c.RunStream(ctx, out, io.Discard, "stream")
+	if !errors.Is(err, context.Canceled) || out.buffer.String() != "first" {
+		t.Fatal(err, out.buffer.String())
+	}
+}
