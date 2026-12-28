@@ -18,7 +18,7 @@ import (
 var (
 	username  = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 	tag       = regexp.MustCompile(`^tag:[a-z0-9][a-z0-9-]{0,62}$`)
-	principal = regexp.MustCompile(`^((auto)?group:[a-zA-Z0-9][a-zA-Z0-9._-]*|[a-zA-Z0-9_][a-zA-Z0-9._+-]*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)$`)
+	principal = regexp.MustCompile(`^(group:[a-zA-Z0-9][a-zA-Z0-9._-]*|[a-zA-Z0-9_][a-zA-Z0-9._+-]*@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)*)$`)
 	tailnet   = netip.MustParsePrefix("100.64.0.0/10")
 )
 
@@ -37,14 +37,14 @@ func Tag(s string) error {
 }
 
 func Admin(s string) error {
-	if !principal.MatchString(s) {
-		return errors.New("--admin must be autogroup:name, group:name or a user email")
+	if s != "autogroup:admin" && !principal.MatchString(s) {
+		return errors.New("--admin must be autogroup:admin, group:name or a user email")
 	}
 	return nil
 }
 
 func TestSource(s string) error {
-	if strings.HasPrefix(s, "autogroup:") || !principal.MatchString(s) {
+	if !principal.MatchString(s) {
 		return errors.New("--test-src must be group:name or a user email and is required for an autogroup admin")
 	}
 	return nil

@@ -140,7 +140,9 @@ success, `1` for drift or failed checks and `2` for usage or connection errors.
 ### `fairtail acl snippet`
 
 Render minimal HuJSON containing `tagOwners`, `grants` and `tests` for
-`--tag` and `--admin`. Leave live policy unchanged.
+`--tag` and `--admin`. Tests use the admin by default. For
+`--admin autogroup:admin`, supply a user email or group with `--test-src`.
+Leave live policy unchanged.
 
 ## Delivery and verification
 
