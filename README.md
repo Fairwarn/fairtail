@@ -10,7 +10,7 @@ including how Fairtail will test a new SSH connection before closing public SSH.
 
 ## Build and test
 
-Run the quality gate with Go 1.24, Bash and a C compiler for the race detector.
+Run the quality gate with Go 1.27+ (minimum 1.27.5), Bash and a C compiler for the race detector.
 Then build a local binary.
 
 ```sh

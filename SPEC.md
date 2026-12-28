@@ -152,7 +152,9 @@ Implement the CLI skeleton first, then validation and rendering, SSH
 transport, read-only checks and finally bootstrap with rollback. Before
 tagging v0.1, review the security boundaries and test setup, reboot and
 forced rollback on a fresh Debian 13 VM. Use a dedicated release pull
-request and publish reproducible static binaries for Linux amd64 and
+request. Copy its Added and Fixed sections into the annotated tag with
+`git tag -a --cleanup=verbatim -F notes.md v0.1.0` to preserve Markdown headings.
+Publish reproducible static binaries for Linux amd64 and
 arm64, Windows amd64 and macOS arm64 with SHA-256 checksums.
 
 ## After v0.1

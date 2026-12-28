@@ -28,7 +28,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stdout, usage)
 			return 0
 		case "--version", "version":
-			fmt.Fprintf(stdout, "fairtail %s (%s)\n", version.Version, version.Commit)
+			fmt.Fprintln(stdout, version.String())
 			return 0
 		}
 	}

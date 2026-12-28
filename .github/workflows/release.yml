@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.24'
+          go-version-file: go.mod
           cache: false
       - run: ./scripts/check
       - name: Build static binaries and record SHA-256 checksums
@@ -40,10 +40,35 @@ jobs:
           done
           cd dist
           sha256sum fairtail_* > "fairtail_${version}_checksums.txt"
+      - name: Verify release metadata and checksums
+        working-directory: dist
+        shell: bash
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          actual=$("./fairtail_${version}_linux_amd64" --version)
+          [[ $actual == "fairtail $version ($GITHUB_SHA)" ]]
+          sha256sum --check --strict "fairtail_${version}_checksums.txt"
+      - name: Prepare release notes
+        shell: bash
+        run: |
+          # The annotated tag carries Added and Fixed notes from the chore(release) PR.
+          git for-each-ref --format='%(if)%(tag)%(then)%(contents:subject)%0a%0a%(contents:body)%(end)' "$GITHUB_REF" > notes.md
+          cat >> notes.md <<'EOF'
+
+          ## Verify your download
+
+          Save the checksum file and your binary in the same directory and run the following command.
+
+          ```sh
+          sha256sum --check --ignore-missing fairtail_*_checksums.txt
+          ```
+
+          Check that your binary appears in the output with `OK`.
+          EOF
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md dist/*
 
   # Releases created with GITHUB_TOKEN don't trigger the published event.
   verify:
