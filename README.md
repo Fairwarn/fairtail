@@ -68,6 +68,8 @@ Replace `ops@example.org` with an admin's email address.
 }
 ```
 
+`plan` and `acl snippet` allow SSH port 22 by default. Pass the `--port` you intend to give `fairtail up` to preview the snippet for a host that listens elsewhere.
+
 ## Audit a host
 
 Connect to a Tailscale address or name with a verified SSH host key in `~/.ssh/known_hosts`.
@@ -79,6 +81,7 @@ Use the same public TCP exceptions you passed to `plan`.
 
 The audit checks TCP and UDP listeners, SSH settings, the SSH startup drop-in, firewall policies, automatic updates and failed systemd units.
 It checks that `ssh.service` is active and enabled with its startup drop-in. An active or enabled `ssh.socket` fails the audit, including on Ubuntu 24.04.
+It also requires an enabled `nftables.service`, so the firewall rules return after a reboot.
 The report lists verified UDP exceptions for Tailscale and DHCP. Public TCP exceptions never apply to UDP.
 A local listener check cannot prove which ports are reachable from the internet.
 
@@ -101,7 +104,7 @@ Review the policy with `plan` and make sure your tailnet permits SSH to the tag 
 Use a single-use, tag-scoped key. `--auth-key-file` takes precedence over `FAIRTAIL_TS_AUTHKEY`. Never pass the key on the command line.
 Fairtail checks the initial host against `~/.ssh/known_hosts` or `--known-hosts`. Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
 
-Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
+Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. Set `--port` when SSH listens elsewhere; the printed connect command and policy snippet use it. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
 Exit codes are 0 for success, 1 for a failed bootstrap or proof and 2 for invalid inputs or an initial connection failure.
 
 Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.
@@ -121,7 +124,7 @@ Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even
 | --- | --- |
 | `/etc/ssh/sshd_config.d/00-fairtail.conf` | Listens only on loopback and the Tailscale address. Allows only the chosen user with a public key. Disables root login and X11 forwarding. |
 | `/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf` | Waits for Tailscale to start and for `tailscale0` to get an IPv4 address before starting SSH. |
-| `/etc/nftables.conf` | Drops forwarded traffic and blocks incoming traffic except loopback, Tailscale, established or related traffic, ICMP and selected public TCP ports. Allows outbound traffic. |
+| `/etc/nftables.conf` | Drops forwarded traffic and blocks incoming traffic except loopback, Tailscale, established or related traffic, ICMP, link-local DHCPv6 replies and selected public TCP ports. Allows outbound traffic. |
 | `/etc/sysctl.d/99-fairtail.conf` | Enables SYN cookies and loose IPv4 reverse path filtering. Disables redirects and source routing. |
 | `/etc/apt/apt.conf.d/50unattended-upgrades-fairtail` | Checks daily for security updates and installs them without automatic reboots. |
 

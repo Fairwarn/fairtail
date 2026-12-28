@@ -358,23 +358,34 @@ func TestAbortBeforeArm(t *testing.T) {
 func TestArmedFailures(t *testing.T) {
 	for _, failure := range []string{testSSH, checkNFT, applyNFT, "connection", "ss -H", "drift", rollbackDir + "/new-nftables.conf"} {
 		t.Run(failure, func(t *testing.T) {
-			m := newHost(t)
-			m.opts.Rollback = 20 * time.Second
-			switch failure {
-			case "connection":
-				m.dialFailure = 3
-			case "drift":
-				m.drift = true
-			default:
-				m.fail = failure
-				m.drop = failure == "ss -H"
+			check := func(t *testing.T) {
+				m := newHost(t)
+				m.opts.Rollback = 20 * time.Second
+				switch failure {
+				case "connection":
+					m.dialFailure = 3
+				case "drift":
+					m.drift = true
+				default:
+					m.fail = failure
+					m.drop = failure == "ss -H"
+				}
+				m.run("rollback timer will restore access")
+				m.sequence(arm+" --on-active=20s", checkTimer)
+				m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
+				if failure == checkNFT || failure == testSSH {
+					m.forbid(applyNFT, "reload-or-restart ssh.service", "restart ssh.service", "dial 3")
+				}
+				if failure == "connection" && len(m.dials) != 22 {
+					t.Fatalf("expected twenty retries, got %d", len(m.dials)-2)
+				}
 			}
-			m.run("rollback timer will restore access")
-			m.sequence(arm+" --on-active=20s", checkTimer)
-			m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
-			if failure == checkNFT || failure == testSSH {
-				m.forbid(applyNFT, "reload-or-restart ssh.service", "restart ssh.service", "dial 3")
+			// A refused connection is retried for five seconds.
+			if failure == "connection" {
+				synctest.Test(t, check)
+				return
 			}
+			check(t)
 		})
 	}
 }
@@ -449,16 +460,17 @@ func TestCustomSSHPort(t *testing.T) {
 
 func TestReconnectRetryWindow(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
+		start, attempts := time.Now(), 0
 		b := bootstrap{dial: func(context.Context, sshclient.Config) (sshclient.Runner, error) {
+			attempts++
 			if time.Since(start) >= 5*time.Second {
 				t.Fatal("retried after deadline")
 			}
 			return nil, syscall.ECONNREFUSED
 		}}
 		_, err := b.reconnect(t.Context())
-		if !errors.Is(err, syscall.ECONNREFUSED) || time.Since(start) < 4750*time.Millisecond {
-			t.Fatalf("reconnect stopped after %s with %v", time.Since(start), err)
+		if !errors.Is(err, syscall.ECONNREFUSED) || attempts != 20 || time.Since(start) < 4750*time.Millisecond {
+			t.Fatalf("reconnect stopped after %s and %d attempts with %v", time.Since(start), attempts, err)
 		}
 	})
 }

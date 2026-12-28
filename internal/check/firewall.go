@@ -57,7 +57,7 @@ func (a audit) firewall() (string, error) {
 	}
 	enabled, unitErr := a.read("systemctl", "is-enabled", "nftables.service")
 	if unitErr == nil && strings.TrimSpace(enabled) != "enabled" {
-		unitErr = errors.New("nftables.service is not enabled")
+		unitErr = fmt.Errorf("nftables.service is %q, not enabled", strings.TrimSpace(enabled))
 	}
 	return "nftables.service enabled, inet fairtail input and forward policy drop, ufw and firewalld inactive", errors.Join(err, unitErr, a.firewallManagers())
 }

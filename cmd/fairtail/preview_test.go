@@ -38,11 +38,20 @@ func TestPreview(t *testing.T) {
 		}
 	}
 	acl := invoke("acl", "snippet", "--tag", "tag:web", "--admin", "group:ops")
-	if !json.Valid([]byte(acl)) || !strings.Contains(acl, "group:ops") {
+	if !json.Valid([]byte(acl)) || !strings.Contains(acl, "group:ops") || !strings.Contains(acl, `"ip": ["tcp:22"]`) || !strings.Contains(acl, `"accept": ["tag:web:22"]`) {
 		t.Fatal(acl)
 	}
-	custom := invoke("plan", "--user", "ops", "--pubkey", publicKey, "--tag", "tag:web", "--admin", "group:ops", "--tailscale-ip", "100.64.0.42", "--allow-public-tcp", "443,80", "--allow-public-tcp", "80")
-	if strings.Contains(custom, "placeholder") || !strings.HasSuffix(plan, acl) || !strings.HasSuffix(custom, acl) || !strings.Contains(custom, "ListenAddress 100.64.0.42\n") || !strings.Contains(custom, "tcp dport { 80, 443 } accept") {
+	customACL := invoke("acl", "snippet", "--tag", "tag:web", "--admin", "group:ops", "--port", "2222")
+	for _, s := range []string{`"ip": ["tcp:2222"]`, `"accept": ["tag:web:2222"]`} {
+		if !strings.Contains(customACL, s) {
+			t.Errorf("missing %q", s)
+		}
+	}
+	if strings.Contains(customACL, `tcp:22"`) || strings.Contains(customACL, `tag:web:22"`) {
+		t.Errorf("default port in %s", customACL)
+	}
+	custom := invoke("plan", "--user", "ops", "--pubkey", publicKey, "--tag", "tag:web", "--admin", "group:ops", "--tailscale-ip", "100.64.0.42", "--allow-public-tcp", "443,80", "--allow-public-tcp", "80", "--port", "2222")
+	if strings.Contains(custom, "placeholder") || !strings.HasSuffix(plan, acl) || !strings.HasSuffix(custom, customACL) || !strings.Contains(custom, "ListenAddress 100.64.0.42\n") || !strings.Contains(custom, "tcp dport { 80, 443 } accept") {
 		t.Fatal(custom)
 	}
 }
@@ -51,10 +60,11 @@ func TestPreviewErrors(t *testing.T) {
 	base := []string{"plan", "--user", "ops", "--pubkey", publicKey, "--tag", "tag:web"}
 	for _, args := range [][]string{
 		{"plan"}, {"acl", "snippet", "--tag", "tag:web"}, {"acl", "snippet", "--tag", "tag:web", "--admin", "ops\n"},
-		{"acl", "snippet", "--tag", "tag:web", "--admin", "ops", "extra"},
+		{"acl", "snippet", "--tag", "tag:web", "--admin", "ops", "extra"}, {"acl", "snippet", "--tag", "tag:web", "--port", "0"},
 		{"plan", "--user", "ops", "--tag", "tag:web", "--pubkey", "secret"},
 		append(base, "--user", "root"), append(base, "--tag", "bad"), append(base, "--tailscale-ip", "::1"),
 		append(base, "--allow-public-tcp", "22"), append(base, "--admin", ""), append(base, "--unknown"),
+		append(base, "--port", "0"), append(base, "--port", "65536"), append(base, "--port", "2222", "--allow-public-tcp", "2222"),
 	} {
 		var out, diagnostics bytes.Buffer
 		if code := run(args, &out, &diagnostics); code != 2 || out.Len() != 0 || diagnostics.Len() == 0 || strings.Contains(diagnostics.String(), "secret") {
