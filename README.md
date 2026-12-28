@@ -6,7 +6,7 @@
   </picture>
 </p>
 <p align="center">
-  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.1</code> in development
+  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.1.0</code>
 </p>
 
 ## Why Fairtail
@@ -17,7 +17,7 @@ If you lose the connection, the server restores its previous SSH and firewall se
 
 ## Commands and quickstart
 
-All four commands are implemented. Setup, reboot and forced rollback on a fresh VM are next for v0.1.
+All four commands are available in `v0.1.0` and verified end to end on Debian 13 (setup, reboot persistence, posture audit, and forced 75-second rollback).
 
 | Command | Status | What it does |
 | --- | --- | --- |
