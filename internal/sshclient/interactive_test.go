@@ -203,3 +203,38 @@ func TestTrustGuards(t *testing.T) {
 		t.Fatal("modified known_hosts")
 	}
 }
+
+func TestMixedCaseKnownHosts(t *testing.T) {
+	key := signer(t, privateKey(t)).PublicKey()
+	other := signer(t, privateKey(t)).PublicKey()
+	path := filepath.Join(t.TempDir(), "known_hosts")
+	line := knownhosts.Line([]string{"Example.org"}, key)
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"Example.org:22", "example.org:22"} {
+		cfg := Config{KnownHostsFiles: []string{path}}
+		verify, _, err := cfg.verifier(t.Context(), addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verify(addr, &net.TCPAddr{}, key); err != nil {
+			t.Fatal(err)
+		}
+		cfg.TrustUnknownHost = func(string, net.Addr, ssh.PublicKey) (bool, error) {
+			t.Fatal("prompted for changed key")
+			return true, nil
+		}
+		verify, _, err = cfg.verifier(t.Context(), addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var mismatch *knownhosts.KeyError
+		if err := verify(addr, &net.TCPAddr{}, other); !errors.As(err, &mismatch) || len(mismatch.Want) != 1 || mismatch.Want[0].Filename != path {
+			t.Fatalf("expected mismatch for %s, got %v", addr, err)
+		}
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != line {
+		t.Fatal("changed known_hosts")
+	}
+}

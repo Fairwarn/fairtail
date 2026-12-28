@@ -141,11 +141,11 @@ func (cfg Config) verifier(ctx context.Context, addr string) (ssh.HostKeyCallbac
 		}
 		files = []string{filepath.Join(home, ".ssh", "known_hosts")}
 	}
-	check, err := knownhosts.New(files...)
+	check, err := loadKnownHosts(files)
 	if cfg.TrustUnknownHost != nil && errors.Is(err, os.ErrNotExist) {
 		// Only the writable destination may be missing. Check all other files.
 		if _, statErr := os.Stat(files[0]); errors.Is(statErr, os.ErrNotExist) {
-			check, err = knownhosts.New(files[1:]...)
+			check, err = loadKnownHosts(files[1:])
 		}
 	}
 	if err != nil {
