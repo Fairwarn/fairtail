@@ -1,0 +1,12 @@
+/fairtail
+/fairtail.exe
+*.test
+*.exe
+dist/
+coverage.out
+.env*
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store

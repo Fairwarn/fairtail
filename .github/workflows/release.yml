@@ -1,0 +1,53 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.24'
+          cache: false
+      - run: ./scripts/check
+      - name: Build static binaries and record SHA-256 checksums
+        env:
+          CGO_ENABLED: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=${GITHUB_REF_NAME#v}
+          [[ $version =~ ^[0-9][0-9A-Za-z.+-]*$ ]]
+          pkg=github.com/Fairwarn/fairtail/internal/version
+          mkdir dist
+          for target in linux/amd64 linux/arm64 windows/amd64 darwin/arm64; do
+            export GOOS=${target%/*} GOARCH=${target#*/}
+            name="fairtail_${version}_${GOOS}_${GOARCH}"
+            if [[ $GOOS == windows ]]; then name+=.exe; fi
+            go build -trimpath -buildvcs=false \
+              -ldflags "-buildid= -X $pkg.Version=$version -X $pkg.Commit=$GITHUB_SHA" \
+              -o "dist/$name" ./cmd/fairtail
+          done
+          cd dist
+          sha256sum fairtail_* > "fairtail_${version}_checksums.txt"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes dist/*
+
+  # Releases created with GITHUB_TOKEN don't trigger the published event.
+  verify:
+    needs: publish
+    uses: ./.github/workflows/verify_release_assets.yml
+    with:
+      tag: ${{ github.ref_name }}

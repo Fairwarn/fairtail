@@ -1,0 +1,40 @@
+name: Verify release assets
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download and verify all four binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $TAG =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist
+          cd dist
+          prefix="fairtail_${TAG#v}"
+          manifest="${prefix}_checksums.txt"
+          binaries=("${prefix}_darwin_arm64" "${prefix}_linux_amd64"
+                    "${prefix}_linux_arm64" "${prefix}_windows_amd64.exe")
+          # Check the exact file set before comparing hashes.
+          diff -u <(printf '%s\n' "$manifest" "${binaries[@]}" | sort) <(ls -A1 | sort)
+          diff -u "$manifest" <(sha256sum "${binaries[@]}")
