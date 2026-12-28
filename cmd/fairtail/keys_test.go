@@ -89,8 +89,15 @@ func TestInteractiveKeys(t *testing.T) {
 		return nil, errors.New("stop after preflight")
 	}
 	args := []string{"root@example.org", "--user", "ops"}
+	for _, extra := range [][]string{{"--user", "root"}, {"--tag", "bad"}, {"--admin", "bad"}, {"--allow-public-tcp", "22"}, {"--auth-key-file", filepath.Join(home, "missing")}} {
+		diag.Reset()
+		if code := runUpTerminal(append(args, extra...), io.Discard, &diag, dial, true); code != 2 || strings.Contains(diag.String(), "[y/N]") {
+			t.Fatal(extra, &diag)
+		}
+	}
+	diag.Reset()
 	runUpTerminal(args, io.Discard, &diag, dial, true)
-	if !called || !strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), path+".pub") {
+	if !called || !strings.Contains(diag.String(), "unencrypted Ed25519") || !strings.Contains(diag.String(), "[y/N]") || !strings.Contains(diag.String(), path+".pub") {
 		t.Fatal(&diag)
 	}
 	for file, mode := range map[string]os.FileMode{dir: 0700, path: 0600, path + ".pub": 0644} {
@@ -114,6 +121,20 @@ func TestInteractiveKeys(t *testing.T) {
 	called = false
 	runUpTerminal(args, io.Discard, &diag, dial, false)
 	if !called {
+		t.Fatal(&diag)
+	}
+	// A login key without a .pub file must not displace the default proof key.
+	login, _ := testProofIdentity(t)
+	called = false
+	diag.Reset()
+	runUpTerminal(append(args, "--identity", login), io.Discard, &diag, func(_ context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+		called = true
+		if cfg.IdentityFile != login {
+			t.Fatal(cfg.IdentityFile)
+		}
+		return nil, errors.New("stop after preflight")
+	}, true)
+	if !called || !strings.Contains(diag.String(), path+".pub") {
 		t.Fatal(&diag)
 	}
 	if err := os.Remove(path + ".pub"); err != nil {

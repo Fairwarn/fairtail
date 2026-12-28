@@ -46,7 +46,7 @@ Validate inputs before making any remote change.
 | Input | Rule |
 | --- | --- |
 | `--user` | Match `^[a-z_][a-z0-9_-]{0,31}$` and reject root |
-| `--tag` | Match `^tag:[a-z0-9][a-z0-9-]{0,62}$` |
+| `--tag` | Optional for `up` and `plan`, required for `acl snippet`. When supplied, match `^tag:[a-z0-9][a-z0-9-]{0,62}$` |
 | `--pubkey` | Parse the authorized key with `ssh.ParseAuthorizedKey` |
 | `--allow-public-tcp` | Accept integers from 1 to 65535 and exclude SSH |
 | `--port` | Accept integers from 1 to 65535 and exclude it from `--allow-public-tcp` |
@@ -78,8 +78,8 @@ use identical templates.
    to disable LLMNR (TCP/UDP 5355) and mDNS (UDP 5353). Restart
    `systemd-resolved.service` if active to close existing sockets.
 3. **Join Tailscale.** Install the official package if absent. Read a
-   single-use, tag-scoped key from `--auth-key-file` or
-   `FAIRTAIL_TS_AUTHKEY`. Stream it to a temporary file under `/run`
+   single-use auth key from `--auth-key-file` or
+   `FAIRTAIL_TS_AUTHKEY`. Scope it to the tag when using `--tag`. Stream it to a temporary file under `/run`
    with mode `0600`. Pass the file path to `tailscale up --auth-key=file:...`
    and delete the file immediately on success or failure. Never put the
    key in logs, command arguments or persistent server storage. Record the

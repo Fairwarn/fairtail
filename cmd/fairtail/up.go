@@ -108,22 +108,23 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 	if err != nil {
 		return fail(err.Error())
 	}
+	opts.TestSource = optsTest
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	promptCtx, cancel := context.WithTimeout(ctx, opts.SSH.DialTimeout)
 	defer cancel()
 	if opts.Pubkey == "" {
 		opts.Pubkey, err = findPublicKey(opts.SSH.IdentityFile)
-		generate := tty && errors.Is(err, errNoPublicKey)
-		if generate {
+		if tty && errors.Is(err, errNoPublicKey) {
+			if err := opts.ValidateBeforeGeneration(); err != nil {
+				return fail(err.Error())
+			}
 			opts.Pubkey, err = offerKey(promptCtx, stderr)
 		}
 		if err != nil {
 			return fail(err.Error())
 		}
-		if generate || opts.SSH.IdentityFile == "" {
-			opts.ProofIdentity = strings.TrimSuffix(opts.Pubkey, ".pub")
-		}
+		opts.ProofIdentity = strings.TrimSuffix(opts.Pubkey, ".pub")
 		fmt.Fprintf(stderr, "Using SSH public key %q\n", opts.Pubkey)
 	}
 	if tty {
@@ -145,7 +146,6 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 			return password, err
 		}
 	}
-	opts.TestSource = optsTest
 
 	if err := up.Run(ctx, opts, dial, stdout); err != nil {
 		ui.New(stderr).Error(err.Error())

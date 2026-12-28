@@ -48,7 +48,7 @@ func offerKey(ctx context.Context, out io.Writer) (string, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	fmt.Fprint(out, "No SSH public key found at ~/.ssh/id_ed25519.pub. Generate a new Ed25519 keypair there? [y/N]: ")
+	fmt.Fprint(out, "No SSH public key found at ~/.ssh/id_ed25519.pub. Generate a new unencrypted Ed25519 keypair there? [y/N]: ")
 	reply, err := terminalLine(ctx, false)
 	if err != nil {
 		return "", err

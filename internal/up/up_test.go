@@ -673,7 +673,7 @@ func TestPersonalDevice(t *testing.T) {
 	out := m.run("")
 	m.sequence("tailscale up --auth-key=file:" + secretPath)
 	m.forbid("--advertise-tags")
-	if !strings.Contains(out, "personal Tailscale device") || strings.Contains(out, "Tailscale ACL snippet") {
+	if !strings.Contains(out, "Joined without --tag") || strings.Contains(out, "Tailscale ACL snippet") {
 		t.Fatal(out)
 	}
 }
@@ -699,5 +699,31 @@ func TestDefaultProofIdentity(t *testing.T) {
 				t.Fatal(cfg.IdentityFile)
 			}
 		}
+	}
+}
+
+func TestEncryptedProofSibling(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", "")
+	m := newHost(t)
+	m.opts.SSH.IdentityFile = ""
+	m.opts.ProofIdentity, m.opts.Pubkey = testProofIdentity(t)
+	data, err := os.ReadFile(m.opts.ProofIdentity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.ParseRawPrivateKey(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKeyWithPassphrase(key, "", []byte("test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(m.opts.ProofIdentity, pem.EncodeToMemory(block), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m.run("passphrase-protected. Load it with ssh-add")
+	if len(m.dials) != 0 {
+		t.Fatal("unexpected dial")
 	}
 }
