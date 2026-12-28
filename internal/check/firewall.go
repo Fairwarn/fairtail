@@ -75,7 +75,7 @@ func Preflight(read osprofile.Read) error {
 		return fmt.Errorf("nft and kernel nf_tables support required: %w", err)
 	}
 	_, err = firewallTokens(rules)
-	return errors.Join(err, a.firewallManagers(), a.matchBlocks(), a.sshDefaults())
+	return errors.Join(err, a.firewallManagers(), a.matchBlocks(), a.sshDefaults(), a.failedUnits())
 }
 
 func firewallTokens(output string) ([]string, error) {

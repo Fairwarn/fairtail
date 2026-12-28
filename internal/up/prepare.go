@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/render"
+	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"github.com/Fairwarn/fairtail/internal/validate"
 )
 
@@ -24,8 +25,20 @@ var packages string
 //go:embed scripts/tailscale.sh
 var tailscalePackage string
 
+const defaultPackageTimeout = 5 * time.Minute
+
+func (b *bootstrap) installPackages(ctx context.Context, script string, args ...string) error {
+	timeout := b.PackageTimeout
+	if timeout == 0 {
+		timeout = defaultPackageTimeout
+	}
+	ctx, cancel := sshclient.WithCommandTimeout(ctx, timeout)
+	defer cancel()
+	return b.host.run(ctx, append([]string{"sh", "-ec", script, "sh"}, args...)...)
+}
+
 func (b *bootstrap) prepare(ctx context.Context) error {
-	if err := b.host.run(ctx, "sh", "-ec", packages); err != nil {
+	if err := b.installPackages(ctx, packages); err != nil {
 		return fmt.Errorf("install baseline packages: %w", err)
 	}
 	if err := b.host.run(ctx, "sh", "-ec", account, "sh", b.User); err != nil {
@@ -65,7 +78,7 @@ func (b *bootstrap) prepare(ctx context.Context) error {
 
 func (b *bootstrap) join(ctx context.Context) error {
 	suite := map[string]string{"12": "bookworm", "13": "trixie", "24.04": "noble"}[b.profile.Version]
-	if err := b.host.run(ctx, "sh", "-ec", tailscalePackage, "sh", b.profile.ID, suite); err != nil {
+	if err := b.installPackages(ctx, tailscalePackage, b.profile.ID, suite); err != nil {
 		return fmt.Errorf("install Tailscale from its signed repository: %w", err)
 	}
 	if err := b.host.run(ctx, "systemctl", "enable", "--now", "tailscaled.service"); err != nil {

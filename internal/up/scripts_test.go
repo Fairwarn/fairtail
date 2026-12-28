@@ -90,8 +90,18 @@ fake_systemctl() {
     fi
 }
 fake_nft() {
-    if [ "$1" = list ] && [ "$MODE" = socket ]; then echo 'table inet original {}'; fi
-    if [ "$1" = -f ]; then cp "$2" "$ROOT/live"; fi
+    case "$*" in
+        "list tables")
+            echo 'table ip6 nat'
+            echo 'table inet fairtail-extra'
+            if [ "$MODE" = socket ]; then echo 'table inet fairtail'; fi ;;
+        "list table inet fairtail")
+            test "$MODE" = socket || exit 1
+            echo 'table inet fairtail { chain original {} }' ;;
+        "-c -f rules.nft") cp "$3" "$ROOT/checked" ;;
+        "-f rules.nft") cp "$2" "$ROOT/live" ;;
+        *) echo "unexpected nft $*" >&2; exit 1 ;;
+    esac
 }
 `
 			files, _ := render.Lockdown(render.Config{User: "ops", IP: ip})
@@ -124,10 +134,12 @@ fake_nft() {
 			}
 			rules := "table inet fairtail\ndelete table inet fairtail\n"
 			if mode == "socket" {
-				rules = "flush ruleset\ntable inet original {}\n"
+				rules += "table inet fairtail { chain original {} }\n"
 			}
-			if got := readFile(t, root+"/live"); got != rules {
-				t.Error(got)
+			for _, file := range []string{"checked", "live"} {
+				if got := readFile(t, root+"/"+file); got != rules {
+					t.Error(file, got)
+				}
 			}
 			log := readFile(t, root+"/log")
 			for _, cmd := range []string{"daemon-reload", "enable ssh." + mode, "restart ssh." + mode, "disable nftables.service"} {
@@ -136,5 +148,52 @@ fake_nft() {
 				}
 			}
 		})
+	}
+}
+
+func TestRollbackState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	const stubs = `
+systemctl() {
+    case "$4" in
+        fairtail-rollback.timer) echo "$TIMER" ;;
+        fairtail-rollback.service) echo "$SERVICE" ;;
+        *) exit 1 ;;
+    esac
+}
+`
+	for _, tc := range []struct {
+		timer, service string
+		dir            bool
+		want           string
+	}{
+		{"inactive", "inactive", false, "clear"},
+		{"inactive", "inactive", true, "stale"},
+		{"inactive", "failed", false, "stale"},
+		{"active", "inactive", true, "busy"},
+		{"inactive", "active", true, "busy"},
+	} {
+		t.Setenv("TIMER", tc.timer)
+		t.Setenv("SERVICE", tc.service)
+		dir := t.TempDir()
+		if !tc.dir {
+			dir += "/absent"
+		}
+		t.Setenv("SNAPSHOT", dir)
+		if got := shell(t, stubs+strings.ReplaceAll(rollbackState, rollbackDir, `"$SNAPSHOT"`)); got != tc.want {
+			t.Errorf("%+v: got %s", tc, got)
+		}
+	}
+}
+
+func TestAPTLockTimeout(t *testing.T) {
+	for _, script := range []string{packages, tailscalePackage} {
+		for line := range strings.SplitSeq(script, "\n") {
+			if strings.Contains(line, "apt-get ") && !strings.Contains(line, "apt-get -o DPkg::Lock::Timeout=60 ") {
+				t.Error(line)
+			}
+		}
 	}
 }

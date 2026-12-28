@@ -19,6 +19,7 @@ import (
 	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"github.com/Fairwarn/fairtail/internal/ui"
 	"github.com/Fairwarn/fairtail/internal/validate"
+	"golang.org/x/crypto/ssh"
 )
 
 type Dialer func(context.Context, sshclient.Config) (sshclient.Runner, error)
@@ -34,13 +35,14 @@ type Options struct {
 	User, Pubkey, Tag, Admin, TestSource string
 	AuthKeyFile, TailscaleKnownHosts     string
 	AllowPublicTCP                       []string
-	Rollback                             time.Duration
+	Rollback, PackageTimeout             time.Duration
 }
 
 type bootstrap struct {
 	Options
 	dial             Dialer
 	host             remote
+	tailSSH          sshclient.Config
 	profile          osprofile.Profile
 	socket           bool
 	stage            string
@@ -160,7 +162,26 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	if err := b.host.run(ctx, "test", "-d", "/run/systemd/system"); err != nil {
 		return errors.New("systemd is required")
 	}
-	return check.Preflight(read)
+	if err := b.checkRollback(ctx); err != nil {
+		return err
+	}
+	if err := check.Preflight(read); err != nil {
+		return errors.New(b.diagnostic(err))
+	}
+	b.tailSSH = b.SSH
+	b.tailSSH.User = b.User
+	if b.TailscaleKnownHosts != "" {
+		b.tailSSH.HostKeyCallback = nil
+		b.tailSSH.HostKeyAlgorithms = nil
+		b.tailSSH.KnownHostsFiles = []string{b.TailscaleKnownHosts}
+	} else {
+		verified, ok := r.(interface{ HostKey() ssh.PublicKey })
+		if !ok || verified.HostKey() == nil {
+			return errors.New("initial SSH connection did not provide a verified host key")
+		}
+		b.tailSSH.PinHostKey(verified.HostKey())
+	}
+	return nil
 }
 
 func (b *bootstrap) diagnostic(err error) string {
@@ -168,11 +189,8 @@ func (b *bootstrap) diagnostic(err error) string {
 }
 
 func (b *bootstrap) fresh(ctx context.Context) (sshclient.Runner, error) {
-	cfg := b.SSH
-	cfg.Host, cfg.User = b.config.IP, b.User
-	if b.TailscaleKnownHosts != "" {
-		cfg.KnownHostsFiles = []string{b.TailscaleKnownHosts}
-	}
+	cfg := b.tailSSH
+	cfg.Host = b.config.IP
 	return b.dial(ctx, cfg)
 }
 
@@ -192,8 +210,26 @@ func (b *bootstrap) rollbackError(err error) error {
 	return fmt.Errorf("%w. The rollback timer will restore access %s after it was armed", err, b.Rollback)
 }
 
+// A reload can briefly close the listening socket. Bound the entire
+// retry window and never retry the audit or disarm operation.
+func (b *bootstrap) reconnect(ctx context.Context) (sshclient.Runner, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for attempt := 1; ; attempt++ {
+		r, err := b.fresh(ctx)
+		if err == nil || attempt == 6 {
+			return r, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 func (b *bootstrap) verify(ctx context.Context) error {
-	r, err := b.fresh(ctx)
+	r, err := b.reconnect(ctx)
 	if err != nil {
 		return b.rollbackError(fmt.Errorf("second SSH connection failed: %s", b.diagnostic(err)))
 	}

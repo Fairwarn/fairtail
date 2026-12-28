@@ -1,6 +1,7 @@
 package sshclient
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -56,7 +57,10 @@ func TestHostKeyAlgorithms(t *testing.T) {
 			s := startServer(t, nil, r, ec)
 			hashed := knownhosts.HashHostname(knownhosts.Normalize(s.addr))
 			s.setKnownHosts(t, knownhosts.Line([]string{hashed}, host.PublicKey()))
-			s.dial(t)
+			client := s.dial(t)
+			if !bytes.Equal(client.HostKey().Marshal(), host.PublicKey().Marshal()) {
+				t.Fatal("wrong verified key")
+			}
 		})
 	}
 	for _, algo := range []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512} {
@@ -67,7 +71,10 @@ func TestHostKeyAlgorithms(t *testing.T) {
 			}
 			s := startServer(t, nil, restricted, ec)
 			s.setKnownHosts(t, knownhosts.Line([]string{s.addr}, r.PublicKey()))
-			s.dial(t)
+			client := s.dial(t)
+			next := startServer(t, nil, restricted, ec)
+			next.cfg.PinHostKey(client.HostKey())
+			next.dial(t)
 		})
 	}
 	t.Run("custom callback", func(t *testing.T) {

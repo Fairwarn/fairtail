@@ -1,4 +1,5 @@
 umask 077
+# Never overwrite snapshots left by another run.
 mkdir -m 0700 /run/fairtail-rollback
 cd /run/fairtail-rollback
 trap 'rm -rf /run/fairtail-rollback' EXIT
@@ -7,14 +8,12 @@ for file in /etc/nftables.conf /etc/ssh/sshd_config.d/00-fairtail.conf /etc/syst
         cp -a -- "$file" .
     fi
 done
-# Check that the complete ruleset can be restored in one nft transaction.
-/usr/sbin/nft list ruleset >previous.nft
-if [ -s previous.nft ]; then
-    echo 'flush ruleset' >rules.nft
-    cat previous.nft >>rules.nft
-else
-    # If there was no ruleset, leave unrelated tables created since then alone.
-    printf 'table inet fairtail\ndelete table inet fairtail\n' >rules.nft
+# Rebuild only our table in a single transaction. Adding the table first
+# makes the delete safe even if lockdown never reached the firewall.
+tables=$(/usr/sbin/nft list tables)
+printf 'table inet fairtail\ndelete table inet fairtail\n' >rules.nft
+if printf '%s\n' "$tables" | grep -Fxq 'table inet fairtail'; then
+    /usr/sbin/nft list table inet fairtail >>rules.nft
 fi
 /usr/sbin/nft -c -f rules.nft
 for unit in ssh.service ssh.socket nftables.service; do

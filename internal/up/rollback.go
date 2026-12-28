@@ -21,12 +21,46 @@ var restore string
 
 const rollbackDir = "/run/fairtail-rollback"
 
+// A failed restore leaves its snapshots in place. Never discard them
+// automatically or recommend moving them while a rollback is in flight.
+const rollbackState = `timer=$(systemctl show --property=ActiveState --value fairtail-rollback.timer)
+service=$(systemctl show --property=ActiveState --value fairtail-rollback.service)
+case "$timer:$service" in
+    inactive:inactive|inactive:failed)
+        if [ "$service" = failed ] || [ -e /run/fairtail-rollback ] || [ -L /run/fairtail-rollback ]; then
+            echo stale
+        else
+            echo clear
+        fi ;;
+    *) echo busy ;;
+esac`
+
+func (b *bootstrap) checkRollback(ctx context.Context) error {
+	state, err := b.host.read(ctx, "sh", "-ec", rollbackState)
+	if err != nil {
+		return fmt.Errorf("inspect fairtail-rollback.timer and fairtail-rollback.service: %w", err)
+	}
+	switch strings.TrimSpace(state) {
+	case "clear":
+		return nil
+	case "stale":
+		return errors.New("previous rollback needs attention. Inspect journalctl -u fairtail-rollback.service and /run/fairtail-rollback. " +
+			"Verify SSH and firewall recovery and confirm the timer is inactive before moving any leftover directory aside. " +
+			"If the service failed, run systemctl reset-failed fairtail-rollback.service before retrying")
+	default:
+		return errors.New("check systemctl status fairtail-rollback.timer fairtail-rollback.service and wait for any active rollback to finish before retrying")
+	}
+}
+
 func (b *bootstrap) arm(ctx context.Context) error {
 	// Bind guarded requests to this run, even if a second bootstrap
 	// starts while the first laptop is asleep.
 	b.stage = rollbackDir + "/" + rand.Text()
 	mode, err := b.host.read(ctx, "sh", "-ec", snapshot, "sh", b.stage)
 	if err != nil {
+		if stateErr := b.checkRollback(ctx); stateErr != nil {
+			return stateErr
+		}
 		return fmt.Errorf("snapshot SSH and firewall in %s: %w", rollbackDir, err)
 	}
 	switch strings.TrimSpace(mode) {
@@ -44,7 +78,9 @@ func (b *bootstrap) arm(ctx context.Context) error {
 	if b.Rollback%time.Second != 0 {
 		delay = fmt.Sprintf("%dus", b.Rollback.Microseconds())
 	}
-	if err := b.host.run(ctx, "systemd-run", "--unit=fairtail-rollback", "--on-active="+delay, "--timer-property=AccuracySec=1s", "--timer-property=RemainAfterElapse=no", script.Path); err != nil {
+	// /run can be mounted noexec. Let the shell read the script as data.
+	if err := b.host.run(ctx, "systemd-run", "--unit=fairtail-rollback", "--on-active="+delay,
+		"--timer-property=AccuracySec=1s", "--timer-property=RemainAfterElapse=no", "/bin/sh", script.Path); err != nil {
 		return fmt.Errorf("arm rollback: %w", err)
 	}
 	if err := b.host.run(ctx, "systemctl", "is-active", "--quiet", "fairtail-rollback.timer"); err != nil {

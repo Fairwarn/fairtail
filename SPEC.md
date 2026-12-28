@@ -67,7 +67,8 @@ use identical templates.
 ### `fairtail up <user@host>`
 
 1. **Check prerequisites.** Confirm the OS release, systemd, root or sudo
-   access and all input constraints before writing files.
+   access and all input constraints before writing files. Stop if there
+   are failed systemd units or a previous rollback needs attention.
 2. **Prepare the host.** Create a non-root sudo user. Set the SSH directory
    mode to `0700` and the authorized keys file to `0600`. Install the
    `99-fairtail.conf` sysctl settings. Enable unattended security updates
@@ -80,14 +81,19 @@ use identical templates.
    key in logs, command arguments or persistent server storage. Record the
    host's Tailscale IPv4 address.
 4. **Prove access.** From the laptop, start a fresh SSH session as the new
-   user at the Tailscale address. Check identity and privileges with
+   user at the Tailscale address. Pin the host key verified on the initial
+   connection for both Tailscale sessions unless the operator supplies
+   `--tailscale-known-hosts`. Check identity and privileges with
    `id && sudo -n true`. If this fails, stop with public SSH and the
    firewall untouched.
-5. **Arm rollback.** Save the SSH drop-ins and current nftables ruleset in
-   `/run/fairtail-rollback/`. Use `systemd-run --on-active=75s` to start
-   `fairtail-rollback.timer`. Confirm the timer is active before proceeding.
-   On expiry, restore the previous firewall and SSH configuration, remove
-   newly added drop-ins, reload systemd and reload SSH.
+5. **Arm rollback.** Save the SSH drop-ins and unit states, `/etc/nftables.conf`
+   and the existing `inet fairtail` table in `/run/fairtail-rollback/`.
+   Start `fairtail-rollback.timer` with `systemd-run --on-active=75s` and
+   confirm it is active before proceeding. On expiry, run
+   `/bin/sh /run/fairtail-rollback/restore.sh`. Restore the previous files
+   and SSH state, remove newly added files, reload systemd and reload SSH.
+   Restore only `inet fairtail`, deleting it if it was absent before setup.
+   Leave Tailscale and all other nftables tables untouched.
 6. **Restrict access.** Apply the configuration below. Run `sshd -t` and
    `nft -c -f` on the proposed configuration before changing live services.
    Apply the rules, enable `nftables.service` and reload SSH.

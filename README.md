@@ -99,9 +99,9 @@ Review the policy with `plan` and make sure your tailnet permits SSH to the tag 
 ```
 
 Use a single-use, tag-scoped key. `--auth-key-file` takes precedence over `FAIRTAIL_TS_AUTHKEY`. Never pass the key on the command line.
-Fairtail checks both addresses against `~/.ssh/known_hosts` or `--known-hosts`. Use `--tailscale-known-hosts` for a separate file. If the new address is unknown, verify the fingerprint independently, add the verified entry, then retry with a fresh key. Keep console access available during VM testing.
+Fairtail checks the initial host against `~/.ssh/known_hosts` or `--known-hosts`. Both Tailscale connections require that same verified host key, even when the new address is missing from the file. Pass `--tailscale-known-hosts` to verify the Tailscale address against a separate file instead. Keep console access available during VM testing.
 
-`--timeout` defaults to two minutes per connection or command. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
+Connections and commands default to two minutes each, with five minutes for each package installation step. Set `--timeout` to override these defaults. The second SSH proof retries connection failures for up to five seconds. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
 Exit codes are 0 for success, 1 for a failed bootstrap or proof and 2 for invalid inputs or an initial connection failure.
 
 Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.
@@ -109,7 +109,7 @@ Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even
 1. **Prepare the VPS.** Check the OS, systemd, privileges and inputs. Create a non-root sudo user, install your public key, set kernel options and enable security updates.
 2. **Join Tailscale.** Use a single-use key scoped to the server's tag. Delete the temporary key file after the join attempt. A separate three-minute timer handles cleanup if the laptop disconnects.
 3. **Test SSH over Tailscale.** Sign in as the new user and run `id && sudo -n true`. If that fails, leave public SSH and the firewall untouched.
-4. **Arm rollback.** Save the SSH configuration and firewall rules. Start a 75-second timer with `systemd-run` and confirm it's active.
+4. **Arm rollback.** Save the SSH configuration, `/etc/nftables.conf` and the `inet fairtail` table if present. Start a 75-second timer with `systemd-run` and confirm it's active.
 5. **Restrict access.** Validate the proposed `sshd` and `nftables` settings, apply the firewall rules and reload SSH.
 6. **Test SSH over Tailscale again.** Open a new session and run the full audit. Cancel the timer only if every check passes.
 

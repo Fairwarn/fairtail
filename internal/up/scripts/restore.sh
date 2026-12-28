@@ -23,10 +23,9 @@ restore_enabled() {
 restore_file /etc/nftables.conf || status=1
 restore_file /etc/ssh/sshd_config.d/00-fairtail.conf || status=1
 restore_file /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf || status=1
-/usr/sbin/nft -f rules.nft || {
-    /usr/sbin/nft delete table inet fairtail
-    status=1
-}
+# The transaction removes inet fairtail and recreates it only if it existed.
+# Preserve the snapshots on error so the operator can retry.
+/usr/sbin/nft -f rules.nft || status=1
 systemctl daemon-reload || status=1
 restore_enabled nftables.service || status=1
 restore_enabled ssh.service || status=1

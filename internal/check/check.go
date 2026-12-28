@@ -172,9 +172,13 @@ func (a audit) publicListeners() (string, error) {
 
 func (a audit) health() (string, error) {
 	updates, updatesErr := a.profile.CheckUpdates(a.read)
+	return updates + ", 0 failed units", errors.Join(updatesErr, a.failedUnits())
+}
+
+func (a audit) failedUnits() error {
 	units, err := a.read("systemctl", "--failed", "--no-legend", "--plain")
 	if err == nil && strings.TrimSpace(units) != "" {
 		err = fmt.Errorf("failed systemd units: %q", strings.TrimSpace(units))
 	}
-	return updates + ", 0 failed units", errors.Join(updatesErr, err)
+	return err
 }

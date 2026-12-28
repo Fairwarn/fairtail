@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -37,10 +38,32 @@ type Config struct {
 // connection, including any other sessions, so dial again after a timeout.
 type Client struct {
 	conn    *ssh.Client
+	hostKey ssh.PublicKey
 	timeout time.Duration
 }
 
 func (c *Client) Close() error { return c.conn.Close() }
+
+// HostKey returns the key verified during the initial handshake.
+func (c *Client) HostKey() ssh.PublicKey { return c.hostKey }
+
+// PinHostKey restricts both key verification and algorithm negotiation
+// when reconnecting to the same host at a different address.
+func (cfg *Config) PinHostKey(key ssh.PublicKey) {
+	cfg.HostKeyCallback = ssh.FixedHostKey(key)
+	cfg.HostKeyAlgorithms = keyAlgorithms(key)
+}
+
+func keyAlgorithms(key ssh.PublicKey) []string {
+	switch key.Type() {
+	case ssh.KeyAlgoRSA:
+		return []string{ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSASHA512}
+	case ssh.CertAlgoRSAv01:
+		return []string{ssh.CertAlgoRSASHA256v01, ssh.CertAlgoRSASHA512v01}
+	default:
+		return []string{key.Type()}
+	}
+}
 
 func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if cfg.Port == 0 {
@@ -77,10 +100,19 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	}
 	// DialContext only covers TCP. Interrupt a stalled SSH handshake as well.
 	stop := context.AfterFunc(ctx, func() { raw.Close() })
+	var hostKey ssh.PublicKey
+	var initial sync.Once
 	conn, channels, requests, err := ssh.NewClientConn(raw, addr, &ssh.ClientConfig{
-		User:              cfg.User,
-		AuthCallback:      auth,
-		HostKeyCallback:   verify,
+		User:         cfg.User,
+		AuthCallback: auth,
+		HostKeyCallback: func(addr string, remote net.Addr, key ssh.PublicKey) error {
+			if err := verify(addr, remote, key); err != nil {
+				return err
+			}
+			// Rekeys must still pass verification but cannot replace the pin.
+			initial.Do(func() { hostKey = key })
+			return nil
+		},
 		HostKeyAlgorithms: algorithms,
 	})
 	if !stop() {
@@ -89,7 +121,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect SSH %s: %w", addr, err)
 	}
-	return &Client{conn: ssh.NewClient(conn, channels, requests), timeout: cfg.CommandTimeout}, nil
+	return &Client{conn: ssh.NewClient(conn, channels, requests), timeout: cfg.CommandTimeout, hostKey: hostKey}, nil
 }
 
 func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
@@ -161,11 +193,10 @@ func knownHostAlgorithms(addr string, check ssh.HostKeyCallback) ([]string, erro
 		if authorities[entry.Line] {
 			// The authority can certify a host key of a different type.
 			hasCA = true
-		} else if entry.Key.Type() == ssh.KeyAlgoRSA {
-			pinned[ssh.KeyAlgoRSASHA256] = true
-			pinned[ssh.KeyAlgoRSASHA512] = true
 		} else {
-			pinned[entry.Key.Type()] = true
+			for _, algo := range keyAlgorithms(entry.Key) {
+				pinned[algo] = true
+			}
 		}
 	}
 

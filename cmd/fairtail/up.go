@@ -83,6 +83,9 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 	}
 	optsTest := opts.Admin
 	f.Visit(func(flag *flag.Flag) {
+		if flag.Name == "timeout" {
+			opts.PackageTimeout = opts.SSH.DialTimeout
+		}
 		if flag.Name == "test-src" {
 			optsTest = opts.TestSource
 		}

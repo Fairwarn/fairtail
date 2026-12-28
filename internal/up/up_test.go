@@ -3,8 +3,10 @@ package up
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"golang.org/x/crypto/ssh"
 )
 
 const (
@@ -42,6 +45,9 @@ type machine struct {
 	fail         string
 	drop, secret bool
 	dialFailure  int
+	retrySuccess bool
+	hostKey      ssh.PublicKey
+	drift        bool
 	mode         string
 	stage        string
 }
@@ -59,7 +65,8 @@ func newHost(t *testing.T) *machine {
 		User: "ops", Tag: "tag:web", Admin: "group:ops", TestSource: "ops@example.org", Pubkey: publicKey + " comment",
 		TailscaleKnownHosts: "tailnet", AllowPublicTCP: []string{"443,80", "443"},
 	}, writes: map[string]string{}, output: map[string]string{
-		"cat /etc/os-release": "ID=debian\nVERSION_ID=13",
+		"sh -ec " + rollbackState: "clear",
+		"cat /etc/os-release":     "ID=debian\nVERSION_ID=13",
 		"systemctl show --property=ActiveState --value firewalld.service": "inactive",
 		"tailscale ip -4":                   ip + "\n",
 		"ip -j address show dev tailscale0": `[{"ifname":"tailscale0","addr_info":[{"local":"100.64.0.12"}]}]`,
@@ -81,11 +88,13 @@ func (m *machine) dial(ctx context.Context, cfg sshclient.Config) (sshclient.Run
 	m.dials = append(m.dials, cfg)
 	n := len(m.dials)
 	m.log = append(m.log, fmt.Sprintf("dial %d %s@%s", n, cfg.User, cfg.Host))
-	if n == m.dialFailure {
+	if m.dialFailure > 0 && n >= m.dialFailure && (n == m.dialFailure || !m.retrySuccess) {
 		return nil, errors.New(testSecret)
 	}
 	return &session{m, n}, nil
 }
+
+func (s *session) HostKey() ssh.PublicKey { return s.hostKey }
 
 func (s *session) Close() error {
 	s.log = append(s.log, fmt.Sprintf("close %d", s.number))
@@ -140,8 +149,19 @@ func (s *session) Run(ctx context.Context, argv ...string) (sshclient.Result, er
 	switch {
 	case cmd == "id -u":
 		out = "0"
-		if s.number == 3 {
+		if s.number >= 3 {
 			out = "1000"
+		}
+	case strings.HasPrefix(cmd, arm):
+		if !slices.Equal(argv[len(argv)-2:], []string{"/bin/sh", rollbackDir + "/restore.sh"}) {
+			s.t.Fatal("expected explicit shell for rollback", argv)
+		}
+	case cmd == "systemctl --failed --no-legend --plain" && s.number >= 3 && s.drift:
+		out = "broken.service"
+	case slices.Contains(argv, packages) || slices.Contains(argv, tailscalePackage):
+		deadline, ok := ctx.Deadline()
+		if left := time.Until(deadline); !ok || left > 5*time.Minute || left < 4*time.Minute {
+			s.t.Fatal("wrong package timeout", left)
 		}
 	case strings.Contains(cmd, snapshot):
 		out = s.mode
@@ -162,7 +182,7 @@ func (s *session) Run(ctx context.Context, argv ...string) (sshclient.Result, er
 		}
 	case strings.HasPrefix(cmd, "/usr/sbin/sshd -T"):
 		out = "listenaddress 100.64.0.12:22\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\nauthenticationmethods publickey"
-	case cmd == firewall && s.number == 3:
+	case cmd == firewall && s.number >= 3:
 		out = s.writes[rollbackDir+"/new-nftables.conf"]
 	case cmd == "cat /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf":
 		out = s.writes[rollbackDir+"/new-wait-for-tailscale.conf"]
@@ -267,6 +287,9 @@ func TestBootstrap(t *testing.T) {
 
 func TestPreflight(t *testing.T) {
 	for _, tc := range []struct{ cmd, out, want string }{
+		{"systemctl --failed --no-legend --plain", "broken.service", "failed systemd units"},
+		{"sh -ec " + rollbackState, "stale", "reset-failed fairtail-rollback.service"},
+		{"sh -ec " + rollbackState, "busy", "wait for any active rollback"},
 		{"cat /etc/os-release", "ID=debian\nVERSION_ID=11", "unsupported OS"},
 		{firewall, "table ip filter { chain ufw-user-input { } }", "UFW"},
 		{"cat /etc/ufw/ufw.conf", "ENABLED=yes", "UFW"},
@@ -318,7 +341,7 @@ func TestAbortBeforeArm(t *testing.T) {
 			m.dialFailure = 2
 		}
 		m.run("Public SSH and firewall were not changed.")
-		m.forbid(arm, rollbackDir, "00-fairtail.conf", "nftables.conf")
+		m.forbid(arm, snapshot, "write "+rollbackDir, "00-fairtail.conf", "nftables.conf")
 	}
 	m := newHost(t)
 	m.fail = checkTimer
@@ -335,7 +358,7 @@ func TestArmedFailures(t *testing.T) {
 			case "connection":
 				m.dialFailure = 3
 			case "drift":
-				m.output["systemctl --failed --no-legend --plain"] = "broken.service"
+				m.drift = true
 			default:
 				m.fail = failure
 				m.drop = failure == "ss -H"
@@ -343,6 +366,9 @@ func TestArmedFailures(t *testing.T) {
 			m.run("rollback timer will restore access")
 			m.sequence(arm+" --on-active=20s", checkTimer)
 			m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
+			if failure == "connection" && len(m.dials) != 8 {
+				t.Fatalf("expected six attempts, got %d", len(m.dials)-2)
+			}
 			if failure == checkNFT || failure == testSSH {
 				m.forbid(applyNFT, "reload-or-restart ssh.service", "restart ssh.service", "dial 3")
 			}
@@ -363,4 +389,46 @@ func TestInvalidInputs(t *testing.T) {
 			t.Fatal("dialed before validation")
 		}
 	}
+}
+
+func newKey(t *testing.T) ssh.PublicKey {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func TestPinnedHostAndReloadRetry(t *testing.T) {
+	m := newHost(t)
+	m.opts.TailscaleKnownHosts = ""
+	m.hostKey = newKey(t)
+	m.dialFailure = 3
+	m.retrySuccess = true
+	m.run("")
+	m.sequence("dial 2 ops@"+ip, "2 "+probe, "dial 3 ops@"+ip, "dial 4 ops@"+ip, "4 systemctl --failed", stop)
+	other := newKey(t)
+	for _, cfg := range m.dials[1:] {
+		if cfg.HostKeyCallback == nil || !slices.Equal(cfg.HostKeyAlgorithms, []string{ssh.KeyAlgoED25519}) {
+			t.Fatal("missing pin")
+		}
+		if err := cfg.HostKeyCallback(ip+":22", &net.TCPAddr{}, m.hostKey); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.HostKeyCallback(ip+":22", &net.TCPAddr{}, other) == nil {
+			t.Fatal("accepted a different host key")
+		}
+	}
+}
+
+func TestNoVerifiedKey(t *testing.T) {
+	m := newHost(t)
+	m.opts.TailscaleKnownHosts = ""
+	m.run("verified host key")
+	m.forbid(packages, "write ", "secret ")
 }

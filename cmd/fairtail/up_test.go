@@ -58,10 +58,17 @@ func (r *upRunner) Run(ctx context.Context, args ...string) (sshclient.Result, e
 	}
 	var out string
 	switch {
+	case strings.Contains(cmd, "apt-get "):
+		deadline, ok := ctx.Deadline()
+		if left := time.Until(deadline); !ok || left > 5*time.Second || left < 4*time.Second {
+			r.t.Fatal("explicit timeout ignored", left)
+		}
 	case cmd == "id -u":
 		out = "0"
 	case cmd == "cat /etc/os-release":
 		out = "ID=debian\nVERSION_ID=12"
+	case strings.Contains(cmd, "fairtail-rollback.timer"):
+		out = "clear"
 	case strings.HasSuffix(cmd, "firewalld.service"):
 		out = "inactive"
 	case strings.Contains(cmd, "echo present"):
