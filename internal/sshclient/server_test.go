@@ -47,9 +47,14 @@ func identityFile(t *testing.T, key ed25519.PrivateKey) string {
 
 type handler func(ssh.Channel, string) uint32
 
-// Each test gets a fresh host, one authenticated connection and an isolated
+// Each test gets a fresh host, serial connections and an isolated
 // home directory. Failed handshakes are expected in the verification tests.
 func startServer(t *testing.T, handle handler, extraHosts ...ssh.Signer) *testServer {
+	t.Helper()
+	return configuredServer(t, handle, nil, extraHosts...)
+}
+
+func configuredServer(t *testing.T, handle handler, configure func(*ssh.ServerConfig), extraHosts ...ssh.Signer) *testServer {
 	t.Helper()
 	t.Setenv("SSH_AUTH_SOCK", "")
 	home := t.TempDir()
@@ -72,6 +77,9 @@ func startServer(t *testing.T, handle handler, extraHosts ...ssh.Signer) *testSe
 			}
 			return nil, nil
 		},
+	}
+	if configure != nil {
+		configure(cfg)
 	}
 	cfg.AddHostKey(host)
 	for _, signer := range extraHosts {
@@ -98,25 +106,12 @@ func startServer(t *testing.T, handle handler, extraHosts ...ssh.Signer) *testSe
 	})
 	go func() {
 		defer close(done)
-		raw, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		defer raw.Close()
-		stop := context.AfterFunc(t.Context(), func() { raw.Close() })
-		defer stop()
-		conn, channels, requests, err := ssh.NewServerConn(raw, cfg)
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		go ssh.DiscardRequests(requests)
-		for channel := range channels {
-			if channel.ChannelType() != "session" || handle == nil {
-				channel.Reject(ssh.UnknownChannelType, "unexpected channel")
-				continue
+		for {
+			raw, err := listener.Accept()
+			if err != nil {
+				return
 			}
-			serveSession(channel, handle)
+			serveConnection(t, raw, cfg, handle)
 		}
 	}()
 	return &testServer{
@@ -125,6 +120,25 @@ func startServer(t *testing.T, handle handler, extraHosts ...ssh.Signer) *testSe
 			IdentityFile: identityFile(t, key), CommandTimeout: 5 * time.Second,
 		},
 		key: key, hostKey: host.PublicKey(), addr: addr,
+	}
+}
+
+func serveConnection(t *testing.T, raw net.Conn, cfg *ssh.ServerConfig, handle handler) {
+	defer raw.Close()
+	stop := context.AfterFunc(t.Context(), func() { raw.Close() })
+	defer stop()
+	conn, channels, requests, err := ssh.NewServerConn(raw, cfg)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	go ssh.DiscardRequests(requests)
+	for channel := range channels {
+		if channel.ChannelType() != "session" || handle == nil {
+			channel.Reject(ssh.UnknownChannelType, "unexpected channel")
+			continue
+		}
+		serveSession(channel, handle)
 	}
 }
 

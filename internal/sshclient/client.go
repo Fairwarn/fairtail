@@ -32,6 +32,9 @@ type Config struct {
 	HostKeyCallback    ssh.HostKeyCallback // Overrides KnownHostsFiles.
 	HostKeyAlgorithms  []string            // Overrides automatic algorithm selection.
 
+	TrustUnknownHost func(hostname string, remote net.Addr, key ssh.PublicKey) (bool, error)
+	PromptPassword   func(prompt string) (string, error)
+
 	DialTimeout    time.Duration // Includes authentication. Defaults to 15s.
 	CommandTimeout time.Duration // Defaults to the caller's context deadline.
 }
@@ -91,7 +94,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	auth, err := authentication(ctx, cfg.IdentityFile, cfg.PreferredPublicKey)
+	auth, err := authentication(ctx, cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +142,12 @@ func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
 		files = []string{filepath.Join(home, ".ssh", "known_hosts")}
 	}
 	check, err := knownhosts.New(files...)
+	if cfg.TrustUnknownHost != nil && errors.Is(err, os.ErrNotExist) {
+		// Only the writable destination may be missing. Check all other files.
+		if _, statErr := os.Stat(files[0]); errors.Is(statErr, os.ErrNotExist) {
+			check, err = knownhosts.New(files[1:]...)
+		}
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("load known_hosts (add a verified host key before connecting): %w", err)
 	}
@@ -150,6 +159,9 @@ func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
 		}
 	}
 	return func(addr string, remote net.Addr, key ssh.PublicKey) error {
+		if _, cert := key.(*ssh.Certificate); cert && cfg.TrustUnknownHost != nil {
+			return errors.New("cannot trust a host certificate interactively")
+		}
 		err := check(addr, remote, key)
 		var mismatch *knownhosts.KeyError
 		if !errors.As(err, &mismatch) {
@@ -157,11 +169,53 @@ func (cfg Config) verifier(addr string) (ssh.HostKeyCallback, []string, error) {
 		}
 		fp := ssh.FingerprintSHA256(key)
 		if len(mismatch.Want) == 0 {
+			if cfg.TrustUnknownHost != nil {
+				approve, err := cfg.TrustUnknownHost(addr, remote, key)
+				if err != nil {
+					return err
+				}
+				if !approve {
+					return errors.New("host key declined")
+				}
+				if err := saveHostKey(files[0], addr, key); err != nil {
+					return fmt.Errorf("save known_hosts: %w", err)
+				}
+				// Never prompt again on a rekey.
+				check = ssh.FixedHostKey(key)
+				return nil
+			}
 			return fmt.Errorf("unknown host key for %s: verify %s independently before adding it to %s: %w", addr, fp, files[0], err)
 		}
 		old := mismatch.Want[0]
 		return fmt.Errorf("host key changed for %s: verify %s independently before updating %s:%d: %w", addr, fp, old.Filename, old.Line, err)
 	}, algorithms, nil
+}
+
+func saveHostKey(path, addr string, key ssh.PublicKey) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	line := knownhosts.Line([]string{knownhosts.Normalize(addr)}, key) + "\n"
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			line = "\n" + line
+		}
+	}
+	_, err = f.WriteString(line)
+	return err
 }
 
 // An empty encoding cannot match any real key. Asking knownhosts to check it
@@ -234,7 +288,8 @@ func authorityLines(name string) (map[int]bool, error) {
 
 // Offer each source once. Only open the socket if the identity was absent
 // or rejected, and keep it open for signing until the handshake finishes.
-func authentication(ctx context.Context, identity string, preferred ssh.PublicKey) (ssh.ClientAuthCallback, error) {
+func authentication(ctx context.Context, cfg Config) (ssh.ClientAuthCallback, error) {
+	identity, preferred, prompt := cfg.IdentityFile, cfg.PreferredPublicKey, cfg.PromptPassword
 	socket := os.Getenv("SSH_AUTH_SOCK")
 	var key ssh.Signer
 	if identity != "" {
@@ -250,20 +305,32 @@ func authentication(ctx context.Context, identity string, preferred ssh.PublicKe
 		if err != nil {
 			return nil, fmt.Errorf("parse SSH identity: %w", err)
 		}
-	} else if socket == "" {
+	} else if socket == "" && prompt == nil {
 		return nil, errors.New("provide --identity or set SSH_AUTH_SOCK")
 	}
 
 	return func(state *ssh.ClientAuthContext) (ssh.AuthMethod, error) {
-		if !slices.Contains(state.AllowedMethods, "publickey") {
+		publicKey := slices.Contains(state.AllowedMethods, "publickey")
+		if !publicKey && prompt == nil {
 			return nil, errors.New("server does not allow SSH public key authentication")
 		}
-		if key != nil {
+		if publicKey && key != nil {
 			method := ssh.PublicKeys(key)
 			key = nil
 			return method, nil
 		}
-		if socket == "" {
+		if !publicKey || socket == "" {
+			if prompt == nil {
+				return nil, nil
+			}
+			ask := prompt
+			prompt = nil // One attempt across both password mechanisms.
+			if slices.Contains(state.AllowedMethods, "password") {
+				return ssh.PasswordCallback(func() (string, error) { return ask("Password: ") }), nil
+			}
+			if slices.Contains(state.AllowedMethods, "keyboard-interactive") {
+				return keyboardPassword(ask), nil
+			}
 			return nil, nil
 		}
 		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
@@ -289,4 +356,18 @@ func authentication(ctx context.Context, identity string, preferred ssh.PublicKe
 			return signers, nil
 		}), nil
 	}, nil
+}
+
+func keyboardPassword(ask func(string) (string, error)) ssh.AuthMethod {
+	return ssh.KeyboardInteractive(func(_, _ string, questions []string, echo []bool) ([]string, error) {
+		if ask == nil || len(questions) != 1 || len(echo) != 1 || echo[0] || !strings.Contains(strings.ToLower(questions[0]), "password") {
+			return nil, errors.New("unsupported SSH keyboard-interactive challenge")
+		}
+		password, err := ask("Password: ")
+		ask = nil
+		if err != nil {
+			return nil, err
+		}
+		return []string{password}, nil
+	})
 }

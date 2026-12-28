@@ -1,16 +1,21 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/term"
 
 	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"github.com/Fairwarn/fairtail/internal/ui"
@@ -35,6 +40,7 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 	f.StringVar(&opts.TestSource, "test-src", "", "policy test user or group")
 	f.StringVar(&opts.AuthKeyFile, "auth-key-file", "", "single-use Tailscale auth key file")
 	f.StringVar(&opts.SSH.IdentityFile, "identity", "", "private key file")
+	f.StringVar(&knownHosts, "initial-host-key-file", "", "verified host keys")
 	f.StringVar(&knownHosts, "known-hosts", "", "verified host keys")
 	f.StringVar(&opts.TailscaleKnownHosts, "tailscale-known-hosts", "", "verified keys for the Tailscale address")
 	f.IntVar(&opts.SSH.Port, "port", 22, "SSH port")
@@ -83,6 +89,9 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 	}
 	optsTest := opts.Admin
 	f.Visit(func(flag *flag.Flag) {
+		if (flag.Name == "initial-host-key-file" || flag.Name == "known-hosts") && knownHosts == "" {
+			err = errors.New("host key file requires a path")
+		}
 		if flag.Name == "timeout" {
 			opts.PackageTimeout = opts.SSH.DialTimeout
 		}
@@ -95,6 +104,26 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 	})
 	if err != nil {
 		return fail(err.Error())
+	}
+	if fd := int(os.Stdin.Fd()); term.IsTerminal(fd) {
+		if knownHosts == "" {
+			opts.SSH.TrustUnknownHost = func(hostname string, _ net.Addr, key ssh.PublicKey) (bool, error) {
+				fmt.Fprintf(stderr, "Verify the %s host key for %s independently: %s\nTrust and save to known_hosts? [y/N]: ", key.Type(), hostname, ssh.FingerprintSHA256(key))
+				reply, err := bufio.NewReader(os.Stdin).ReadString('\n')
+				switch strings.ToLower(strings.TrimSpace(reply)) {
+				case "y", "yes":
+					return true, err
+				}
+				return false, err
+			}
+		}
+		opts.SSH.PromptPassword = func(prompt string) (string, error) {
+			fmt.Fprintf(stderr, "%s@%s %s", user, host, prompt)
+			password, err := term.ReadPassword(fd)
+			fmt.Fprintln(stderr)
+			defer clear(password)
+			return string(password), err
+		}
 	}
 	opts.TestSource = optsTest
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

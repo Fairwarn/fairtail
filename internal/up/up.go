@@ -169,6 +169,8 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 		return errors.New(b.diagnostic(err))
 	}
 	b.tailSSH = b.SSH
+	b.tailSSH.TrustUnknownHost = nil
+	b.tailSSH.PromptPassword = nil
 	b.tailSSH.User = b.User
 	b.tailSSH.PreferredPublicKey, _, _, _, err = ssh.ParseAuthorizedKey([]byte(b.key))
 	if err != nil {

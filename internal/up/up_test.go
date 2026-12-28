@@ -446,6 +446,8 @@ func newKey(t *testing.T) ssh.PublicKey {
 func TestPinnedHostAndReloadRetry(t *testing.T) {
 	m := newHost(t)
 	m.opts.TailscaleKnownHosts = ""
+	m.opts.SSH.TrustUnknownHost = func(string, net.Addr, ssh.PublicKey) (bool, error) { return true, nil }
+	m.opts.SSH.PromptPassword = func(string) (string, error) { return "", nil }
 	m.hostKey = newKey(t)
 	m.dialFailure = 3
 	m.retrySuccess = true
@@ -453,6 +455,9 @@ func TestPinnedHostAndReloadRetry(t *testing.T) {
 	m.sequence("dial 2 ops@"+ip, "2 "+probe, "dial 3 ops@"+ip, "dial 4 ops@"+ip, "4 systemctl --failed", stop)
 	other := newKey(t)
 	for _, cfg := range m.dials[1:] {
+		if cfg.TrustUnknownHost != nil || cfg.PromptPassword != nil {
+			t.Fatal("interactive proof")
+		}
 		if cfg.HostKeyCallback == nil || !slices.Equal(cfg.HostKeyAlgorithms, []string{ssh.KeyAlgoED25519}) {
 			t.Fatal("missing pin")
 		}

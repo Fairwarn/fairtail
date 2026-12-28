@@ -23,6 +23,7 @@ const usage = `Usage: fairtail [--help | --version | version]
               [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--auth-key-file FILE]
               [--identity FILE] [--known-hosts FILE] [--tailscale-known-hosts FILE]
               [--port N] [--timeout DURATION] [--rollback DURATION]
+              --initial-host-key-file is an alias for --known-hosts.
               Supply the join key via --auth-key-file or FAIRTAIL_TS_AUTHKEY.
   fairtail check USER@HOST [--identity FILE] [--known-hosts FILE] [--port N]
                  [--allow-public-tcp PORTS]... [--json] [--timeout DURATION] [--no-sudo]
