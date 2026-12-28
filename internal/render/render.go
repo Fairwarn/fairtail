@@ -28,14 +28,37 @@ func execute(name string, data any) (string, error) {
 }
 
 func Files(config Config) ([]File, error) {
-	var out []File
-	for _, target := range []struct{ name, path string }{
+	lockdown, err := Lockdown(config)
+	if err != nil {
+		return nil, err
+	}
+	base, err := Base()
+	if err != nil {
+		return nil, err
+	}
+	return append(lockdown, base...), nil
+}
+
+type target struct{ name, path string }
+
+func Lockdown(config Config) ([]File, error) {
+	return build(config, []target{
 		{"ssh", "/etc/ssh/sshd_config.d/00-fairtail.conf"},
 		{"systemd", "/etc/systemd/system/ssh.service.d/wait-for-tailscale.conf"},
 		{"nftables", "/etc/nftables.conf"},
+	})
+}
+
+func Base() ([]File, error) {
+	return build(Config{}, []target{
 		{"sysctl", "/etc/sysctl.d/99-fairtail.conf"},
 		{"upgrades", "/etc/apt/apt.conf.d/50unattended-upgrades-fairtail"},
-	} {
+	})
+}
+
+func build(config Config, targets []target) ([]File, error) {
+	var out []File
+	for _, target := range targets {
 		content, err := execute(target.name, config)
 		if err != nil {
 			return nil, err

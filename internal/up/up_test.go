@@ -1,0 +1,366 @@
+package up
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Fairwarn/fairtail/internal/render"
+	"github.com/Fairwarn/fairtail/internal/sshclient"
+)
+
+const (
+	publicKey    = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIARB/mCDAuXePSKznpNeGIqfSLr6C0xpEN5P/iTPXTID"
+	testSecret   = "tskey-test-private-value"
+	ip           = "100.64.0.12"
+	removeSecret = "rm -f -- " + secretPath
+	join         = "tailscale up --auth-key=file:" + secretPath + " --advertise-tags=tag:web"
+	probe        = "sh -c id && sudo -n true"
+	arm          = "systemd-run --unit=fairtail-rollback"
+	stop         = "systemctl stop fairtail-rollback.timer"
+	firewall     = "/usr/sbin/nft list ruleset"
+	checkNFT     = "/usr/sbin/nft -c -f /etc/nftables.conf"
+	applyNFT     = "/usr/sbin/nft -f /etc/nftables.conf"
+	testSSH      = "/usr/sbin/sshd -t"
+	checkTimer   = "systemctl is-active --quiet fairtail-rollback.timer"
+)
+
+type machine struct {
+	t            *testing.T
+	opts         Options
+	output       map[string]string
+	dials        []sshclient.Config
+	log          []string
+	writes       map[string]string
+	fail         string
+	drop, secret bool
+	dialFailure  int
+	mode         string
+	stage        string
+}
+
+type session struct {
+	*machine
+	number int
+}
+
+func newHost(t *testing.T) *machine {
+	t.Helper()
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", testSecret)
+	return &machine{t: t, mode: "service", opts: Options{
+		SSH:  sshclient.Config{Host: "example.org", User: "root", KnownHostsFiles: []string{"public"}, IdentityFile: "id"},
+		User: "ops", Tag: "tag:web", Admin: "group:ops", TestSource: "ops@example.org", Pubkey: publicKey + " comment",
+		TailscaleKnownHosts: "tailnet", AllowPublicTCP: []string{"443,80", "443"},
+	}, writes: map[string]string{}, output: map[string]string{
+		"cat /etc/os-release": "ID=debian\nVERSION_ID=13",
+		"systemctl show --property=ActiveState --value firewalld.service": "inactive",
+		"tailscale ip -4":                   ip + "\n",
+		"ip -j address show dev tailscale0": `[{"ifname":"tailscale0","addr_info":[{"local":"100.64.0.12"}]}]`,
+		"ss -H -tulnp":                      "tcp LISTEN 0 128 100.64.0.12:22 0.0.0.0:*\ntcp LISTEN 0 128 0.0.0.0:443 0.0.0.0:*",
+		"systemctl show --property=LoadState,ActiveState,UnitFileState ssh.socket":  "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled",
+		"systemctl show --property=LoadState,ActiveState,UnitFileState ssh.service": "LoadState=loaded\nActiveState=active\nUnitFileState=enabled",
+		"systemctl is-enabled apt-daily.timer":                                      "enabled",
+		"systemctl is-enabled apt-daily-upgrade.timer":                              "enabled",
+		"systemctl show --property=ActiveState --value apt-daily.timer":             "active",
+		"systemctl show --property=ActiveState --value apt-daily-upgrade.timer":     "active",
+		"dpkg-query -W -f=${Status} unattended-upgrades":                            "install ok installed",
+	}}
+}
+
+func (m *machine) dial(ctx context.Context, cfg sshclient.Config) (sshclient.Runner, error) {
+	if ctx.Err() != nil {
+		m.t.Fatal(ctx.Err())
+	}
+	m.dials = append(m.dials, cfg)
+	n := len(m.dials)
+	m.log = append(m.log, fmt.Sprintf("dial %d %s@%s", n, cfg.User, cfg.Host))
+	if n == m.dialFailure {
+		return nil, errors.New(testSecret)
+	}
+	return &session{m, n}, nil
+}
+
+func (s *session) Close() error {
+	s.log = append(s.log, fmt.Sprintf("close %d", s.number))
+	return nil
+}
+
+func (s *session) WriteFile(_ context.Context, p string, data []byte, mode os.FileMode, sudo bool) error {
+	if sudo != (s.opts.SSH.User != "root") || s.number != 1 || strings.Contains(string(data), testSecret) {
+		s.t.Fatal("unsafe write", p)
+	}
+	if p == rollbackDir+"/restore.sh" && (mode != 0700 || string(data) != restore) {
+		s.t.Fatal("bad restore script")
+	}
+	if s.stage != "" {
+		p = strings.Replace(p, s.stage+"/", rollbackDir+"/", 1)
+	}
+	s.writes[p] = string(data)
+	s.log = append(s.log, "write "+p)
+	if s.fail == p {
+		return errors.New(testSecret)
+	}
+	return nil
+}
+
+func (s *session) WriteSecretFile(_ context.Context, p string, data []byte, mode os.FileMode, sudo bool) error {
+	if p != secretPath || mode != 0600 || string(data) != testSecret || sudo != (s.opts.SSH.User != "root") {
+		s.t.Fatal("unsafe secret write")
+	}
+	s.log = append(s.log, "secret "+p)
+	s.secret = true
+	if s.fail == p {
+		return errors.New(testSecret)
+	}
+	return nil
+}
+
+func (s *session) Run(ctx context.Context, argv ...string) (sshclient.Result, error) {
+	cmd := strings.Join(argv, " ")
+	s.log = append(s.log, fmt.Sprintf("%d %s", s.number, cmd))
+	if strings.Contains(cmd, testSecret) {
+		s.t.Fatal("secret in argv")
+	}
+	cmd = strings.TrimPrefix(cmd, "sudo -n -- ")
+	if s.drop && s.number == 1 && cmd == removeSecret || s.fail != "" && s.fail != secretPath && strings.Contains(cmd, s.fail) {
+		status := 1
+		if s.drop {
+			status = -1
+		}
+		return sshclient.Result{Stdout: testSecret, Stderr: testSecret, ExitCode: status}, errors.New(testSecret)
+	}
+	out := s.output[cmd]
+	switch {
+	case cmd == "id -u":
+		out = "0"
+		if s.number == 3 {
+			out = "1000"
+		}
+	case strings.Contains(cmd, snapshot):
+		out = s.mode
+		s.stage = argv[len(argv)-1]
+	case strings.Contains(cmd, guarded):
+		if !slices.Contains(argv, s.stage) || s.stage == "" {
+			s.t.Fatal("missing rollback guard")
+		}
+	case cmd == removeSecret:
+		if ctx.Err() != nil {
+			s.t.Fatal("cleanup canceled")
+		}
+		s.secret = false
+	case strings.Contains(cmd, "echo present"):
+		out = "absent"
+		if _, ok := s.output["cat "+argv[len(argv)-1]]; ok {
+			out = "present"
+		}
+	case strings.HasPrefix(cmd, "/usr/sbin/sshd -T"):
+		out = "listenaddress 100.64.0.12:22\npermitrootlogin no\npasswordauthentication no\nkbdinteractiveauthentication no\nauthenticationmethods publickey"
+	case cmd == firewall && s.number == 3:
+		out = s.writes[rollbackDir+"/new-nftables.conf"]
+	case cmd == "cat /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf":
+		out = s.writes[rollbackDir+"/new-wait-for-tailscale.conf"]
+	case cmd == "apt-config dump":
+		out = s.writes["/etc/apt/apt.conf.d/50unattended-upgrades-fairtail"]
+	}
+	return sshclient.Result{Stdout: out}, nil
+}
+
+func (m *machine) run(wantErr string) string {
+	m.t.Helper()
+	var out bytes.Buffer
+	err := Run(m.t.Context(), m.opts, m.dial, &out)
+	log := strings.Join(m.log, "\n")
+	if strings.Contains(out.String()+log+fmt.Sprint(err), testSecret) {
+		m.t.Fatal("secret leaked")
+	}
+	if (err == nil) != (wantErr == "") || err != nil && !strings.Contains(err.Error(), wantErr) {
+		m.t.Fatalf("want %q, got %v\n%s", wantErr, err, &out)
+	}
+	if m.secret {
+		m.t.Fatal("temporary secret left behind")
+	}
+	return out.String()
+}
+
+func (m *machine) sequence(steps ...string) {
+	m.t.Helper()
+	remaining := m.log
+	for _, step := range steps {
+		i := slices.IndexFunc(remaining, func(s string) bool { return strings.Contains(s, step) })
+		if i < 0 {
+			m.t.Fatalf("missing or out of order: %q", step)
+		}
+		remaining = remaining[i+1:]
+	}
+}
+
+func (m *machine) forbid(actions ...string) {
+	m.t.Helper()
+	for _, a := range actions {
+		if strings.Contains(strings.Join(m.log, "\n"), a) {
+			m.t.Errorf("unexpected %s", a)
+		}
+	}
+}
+
+func TestBootstrap(t *testing.T) {
+	for _, mode := range []string{"service", "socket"} {
+		t.Run(mode, func(t *testing.T) {
+			m := newHost(t)
+			m.mode = mode
+			if mode == "socket" {
+				m.opts.SSH.User = "ubuntu"
+				m.output["cat /etc/os-release"] = "ID=ubuntu\nVERSION_ID=24.04"
+			}
+			out := m.run("")
+			if len(m.dials) != 3 {
+				t.Fatal(m.dials)
+			}
+			for _, cfg := range m.dials[1:] {
+				if cfg.Host != ip || cfg.User != "ops" || cfg.IdentityFile != "id" || cfg.HostKeyCallback != nil || !slices.Equal(cfg.KnownHostsFiles, []string{"tailnet"}) {
+					t.Fatal(cfg)
+				}
+			}
+			m.sequence(firewall, packages, account, authorizedKeys, "visudo -cf", "sysctl -p",
+				"enable --now apt-daily.timer apt-daily-upgrade.timer", tailscalePackage, "enable --now tailscaled.service",
+				"secret "+secretPath, join, removeSecret, "tailscale ip -4", "dial 2 ops@"+ip, "2 "+probe, "close 2",
+				snapshot, "write "+rollbackDir+"/restore.sh", arm+" --on-active=75s", checkTimer,
+				"new-00-fairtail.conf", testSSH, "new-wait-for-tailscale.conf", "systemctl daemon-reload",
+				"new-nftables.conf", checkNFT, applyNFT, "enable nftables.service")
+			if mode == "socket" {
+				m.sequence("sudo -n -- id -u", "sh ubuntu noble", applyNFT, "disable --now ssh.socket", "enable ssh.service", "restart ssh.service", "dial 3")
+			} else {
+				m.forbid("disable --now ssh.socket")
+				m.sequence("sh debian trixie", applyNFT, "enable ssh.service", "reload-or-restart ssh.service", "dial 3")
+			}
+			m.sequence("dial 3 ops@"+ip, "3 sudo -n -- ss -H", "3 sudo -n -- /usr/sbin/sshd -T", "3 cat /etc/systemd", "3 sudo -n -- "+firewall, "3 systemctl --failed", "3 sudo -n -- flock", "close 3", "close 1")
+			m.sequence(stop)
+			if !strings.Contains(stopTimer, "reset-failed fairtail-rollback.service fairtail-rollback.timer") || !strings.Contains(stopTimer, "rm -rf -- "+rollbackDir) {
+				t.Fatal(stopTimer)
+			}
+			lines := strings.Split(out, "\n")
+			for i := range 7 {
+				if !strings.HasPrefix(lines[i], fmt.Sprintf("✓ [%d/7] ", i+1)) || !strings.HasSuffix(lines[i], ")") {
+					t.Fatal(out)
+				}
+			}
+			acl, _ := render.ACL(m.opts.Tag, m.opts.Admin, m.opts.TestSource)
+			if !strings.Contains(out, "ssh ops@"+ip+"\n") || !strings.HasSuffix(out, acl) {
+				t.Fatal(out)
+			}
+			files, _ := render.Files(render.Config{User: "ops", IP: ip, Ports: []int{80, 443}})
+			for _, file := range files {
+				if m.writes[file.Path] != file.Content && m.writes[rollbackDir+"/new-"+filepath.Base(file.Path)] != file.Content {
+					t.Error(file.Path)
+				}
+			}
+		})
+	}
+}
+
+func TestPreflight(t *testing.T) {
+	for _, tc := range []struct{ cmd, out, want string }{
+		{"cat /etc/os-release", "ID=debian\nVERSION_ID=11", "unsupported OS"},
+		{firewall, "table ip filter { chain ufw-user-input { } }", "UFW"},
+		{"cat /etc/ufw/ufw.conf", "ENABLED=yes", "UFW"},
+		{"systemctl show --property=ActiveState --value firewalld.service", "active", "firewalld"},
+		{"cat /etc/ssh/sshd_config", "Match User ops", "Match"},
+		{"cat /etc/default/ssh", "SSHD_OPTS=-p2222", "SSHD_OPTS"},
+		{firewall, "", "nf_tables"}, {"test -d /run/systemd/system", "", "systemd"}, {"id -u", "", "sudo"},
+	} {
+		m := newHost(t)
+		if tc.out == "" {
+			m.fail = tc.cmd
+		} else {
+			m.output[tc.cmd] = tc.out
+		}
+		m.run(tc.want)
+		m.forbid(packages, "write ", "secret ")
+	}
+}
+
+func TestSecretCleanup(t *testing.T) {
+	for _, tc := range []struct {
+		fail, want string
+		drop       bool
+	}{
+		{join, "tailscale up failed", false}, {join, "tailscale up failed", true}, {secretPath, "temporary Tailscale key", true},
+	} {
+		m := newHost(t)
+		m.fail, m.drop = tc.fail, tc.drop
+		m.run(tc.want)
+		m.sequence("systemd-run --unit=fairtail-auth-cleanup", "secret "+secretPath, removeSecret, "systemctl stop fairtail-auth-cleanup.timer")
+		if tc.drop {
+			m.sequence("dial 2 root@example.org", "2 "+removeSecret)
+		}
+		m.forbid("tailscale ip -4", arm)
+	}
+	m := newHost(t)
+	m.output["tailscale ip -4"] = "192.0.2.1"
+	m.run("IPv4")
+	m.sequence(join, removeSecret, "tailscale ip -4")
+	m.forbid("dial 2")
+}
+
+func TestAbortBeforeArm(t *testing.T) {
+	for _, failure := range []string{probe, "connection"} {
+		m := newHost(t)
+		if failure == probe {
+			m.fail = probe
+		} else {
+			m.dialFailure = 2
+		}
+		m.run("Public SSH and firewall were not changed.")
+		m.forbid(arm, rollbackDir, "00-fairtail.conf", "nftables.conf")
+	}
+	m := newHost(t)
+	m.fail = checkTimer
+	m.run("cannot confirm")
+	m.forbid("new-00-fairtail.conf", applyNFT, stop)
+}
+
+func TestArmedFailures(t *testing.T) {
+	for _, failure := range []string{testSSH, checkNFT, applyNFT, "connection", "ss -H", "drift", rollbackDir + "/new-nftables.conf"} {
+		t.Run(failure, func(t *testing.T) {
+			m := newHost(t)
+			m.opts.Rollback = 20 * time.Second
+			switch failure {
+			case "connection":
+				m.dialFailure = 3
+			case "drift":
+				m.output["systemctl --failed --no-legend --plain"] = "broken.service"
+			default:
+				m.fail = failure
+				m.drop = failure == "ss -H"
+			}
+			m.run("rollback timer will restore access")
+			m.sequence(arm+" --on-active=20s", checkTimer)
+			m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
+			if failure == checkNFT || failure == testSSH {
+				m.forbid(applyNFT, "reload-or-restart ssh.service", "restart ssh.service", "dial 3")
+			}
+		})
+	}
+}
+
+func TestInvalidInputs(t *testing.T) {
+	for _, bad := range []func(*Options){
+		func(o *Options) { o.User = "root" }, func(o *Options) { o.Tag = "web" }, func(o *Options) { o.Pubkey = "bad" },
+		func(o *Options) { o.Admin = "*" }, func(o *Options) { o.TestSource = "*" }, func(o *Options) { o.AllowPublicTCP = []string{"22"} },
+		func(o *Options) { o.Rollback = 14 * time.Second }, func(o *Options) { t.Setenv("FAIRTAIL_TS_AUTHKEY", "  \n") },
+	} {
+		m := newHost(t)
+		bad(&m.opts)
+		m.run("cannot start bootstrap")
+		if len(m.dials) != 0 {
+			t.Fatal("dialed before validation")
+		}
+	}
+}

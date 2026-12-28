@@ -1,0 +1,252 @@
+// Package up bootstraps a host and proves fresh SSH access before and
+// after restricting its listeners and firewall.
+package up
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/Fairwarn/fairtail/internal/check"
+	"github.com/Fairwarn/fairtail/internal/osprofile"
+	"github.com/Fairwarn/fairtail/internal/render"
+	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"github.com/Fairwarn/fairtail/internal/ui"
+	"github.com/Fairwarn/fairtail/internal/validate"
+)
+
+type Dialer func(context.Context, sshclient.Config) (sshclient.Runner, error)
+
+const DefaultRollback = 75 * time.Second
+
+// ErrUsage distinguishes invalid inputs and initial connection errors from
+// bootstrap failures, including either failed proof of access.
+var ErrUsage = errors.New("cannot start bootstrap")
+
+type Options struct {
+	SSH                                  sshclient.Config
+	User, Pubkey, Tag, Admin, TestSource string
+	AuthKeyFile, TailscaleKnownHosts     string
+	AllowPublicTCP                       []string
+	Rollback                             time.Duration
+}
+
+type bootstrap struct {
+	Options
+	dial             Dialer
+	host             remote
+	profile          osprofile.Profile
+	socket           bool
+	stage            string
+	config           render.Config
+	key, secret, acl string
+}
+
+func Run(ctx context.Context, opts Options, dial Dialer, out io.Writer) error {
+	b := bootstrap{Options: opts, dial: dial}
+	defer func() { closeRunner(b.host.runner) }()
+	if b.Rollback == 0 {
+		b.Rollback = DefaultRollback
+	}
+	progress := ui.New(out)
+	steps := []struct {
+		name string
+		run  func(context.Context) error
+	}{
+		{"Check prerequisites", b.preflight},
+		{"Prepare user and security updates", b.prepare},
+		{"Join Tailscale", b.join},
+		{"Prove SSH access over Tailscale", b.prove},
+		{"Arm rollback", b.arm},
+		{"Restrict SSH and firewall", b.lockdown},
+		{"Verify posture and disarm rollback", b.verify},
+	}
+	for i, step := range steps {
+		start := time.Now()
+		err := step.run(ctx)
+		line := fmt.Sprintf("[%d/%d] %s (%s)", i+1, len(steps), step.name, time.Since(start).Round(time.Millisecond))
+		if err != nil {
+			progress.Error(line)
+			return err
+		}
+		progress.Step(line)
+	}
+	connect := "ssh "
+	if b.SSH.Port != 22 && b.SSH.Port != 0 {
+		connect += fmt.Sprintf("-p %d ", b.SSH.Port)
+	}
+	if err := progress.Header(connect + b.User + "@" + b.config.IP); err != nil {
+		return err
+	}
+	if err := progress.FileHeader("Tailscale ACL snippet"); err != nil {
+		return err
+	}
+	_, err := io.WriteString(out, b.acl)
+	return err
+}
+
+func (b *bootstrap) validate() error {
+	if b.Rollback < 15*time.Second {
+		return errors.New("--rollback must be at least 15s")
+	}
+	if err := validate.Username(b.User); err != nil {
+		return err
+	}
+	if err := validate.Tag(b.Tag); err != nil {
+		return err
+	}
+	if err := validate.Admin(b.Admin); err != nil {
+		return err
+	}
+	if err := validate.TestSource(b.TestSource); err != nil {
+		return err
+	}
+	var err error
+	b.config.User = b.User
+	b.config.Ports, err = validate.Ports(b.AllowPublicTCP)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(b.config.Ports, b.SSH.Port) {
+		return errors.New("--allow-public-tcp cannot include the SSH port")
+	}
+	b.key, err = validate.LoadPublicKey(b.Pubkey)
+	if err != nil {
+		return err
+	}
+	b.acl, err = render.ACL(b.Tag, b.Admin, b.TestSource)
+	if err != nil {
+		return err
+	}
+	if b.AuthKeyFile != "" {
+		data, err := os.ReadFile(b.AuthKeyFile)
+		if err != nil {
+			return errors.New("cannot read --auth-key-file")
+		}
+		b.secret = strings.TrimSpace(string(data))
+	} else {
+		b.secret = strings.TrimSpace(os.Getenv("FAIRTAIL_TS_AUTHKEY"))
+	}
+	if b.secret == "" || strings.IndexFunc(b.secret, unicode.IsSpace) >= 0 || strings.ContainsRune(b.secret, 0) {
+		return errors.New("supply one non-empty Tailscale key via --auth-key-file or FAIRTAIL_TS_AUTHKEY")
+	}
+	return nil
+}
+
+func (b *bootstrap) preflight(ctx context.Context) error {
+	if err := b.validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrUsage, err)
+	}
+	r, err := b.dial(ctx, b.SSH)
+	if err != nil {
+		return fmt.Errorf("%w: %s", ErrUsage, b.diagnostic(err))
+	}
+	b.host = remote{runner: r, sudo: b.SSH.User != "root"}
+	read := func(args ...string) (string, error) { return b.host.read(ctx, args...) }
+	uid, err := read("id", "-u")
+	if err != nil || strings.TrimSpace(uid) != "0" {
+		return errors.New("root or passwordless sudo required")
+	}
+	b.profile, err = osprofile.Detect(read)
+	if err != nil {
+		return err
+	}
+	if err := b.host.run(ctx, "test", "-d", "/run/systemd/system"); err != nil {
+		return errors.New("systemd is required")
+	}
+	return check.Preflight(read)
+}
+
+func (b *bootstrap) diagnostic(err error) string {
+	return strings.ReplaceAll(err.Error(), b.secret, "[redacted]")
+}
+
+func (b *bootstrap) fresh(ctx context.Context) (sshclient.Runner, error) {
+	cfg := b.SSH
+	cfg.Host, cfg.User = b.config.IP, b.User
+	if b.TailscaleKnownHosts != "" {
+		cfg.KnownHostsFiles = []string{b.TailscaleKnownHosts}
+	}
+	return b.dial(ctx, cfg)
+}
+
+func (b *bootstrap) prove(ctx context.Context) error {
+	r, err := b.fresh(ctx)
+	if err == nil {
+		defer closeRunner(r)
+		err = (remote{runner: r}).run(ctx, "sh", "-c", "id && sudo -n true")
+	}
+	if err != nil {
+		return fmt.Errorf("SSH proof failed for %s@%s: %s. Public SSH and firewall were not changed.", b.User, b.config.IP, b.diagnostic(err))
+	}
+	return nil
+}
+
+func (b *bootstrap) rollbackError(err error) error {
+	return fmt.Errorf("%w. The rollback timer will restore access %s after it was armed", err, b.Rollback)
+}
+
+func (b *bootstrap) verify(ctx context.Context) error {
+	r, err := b.fresh(ctx)
+	if err != nil {
+		return b.rollbackError(fmt.Errorf("second SSH connection failed: %s", b.diagnostic(err)))
+	}
+	defer closeRunner(r)
+	report, err := check.Run(ctx, r, b.config.IP, check.Options{LoginUser: b.User, AllowPublicTCP: b.config.Ports})
+	if err != nil {
+		return b.rollbackError(errors.New("SSH connection lost during verification"))
+	}
+	for _, row := range report.Checks {
+		if !row.Passed {
+			return b.rollbackError(fmt.Errorf("%s failed: %s", row.Name, strings.ReplaceAll(row.Detail, b.secret, "[redacted]")))
+		}
+	}
+	if !report.Passed || len(report.Checks) != 5 {
+		return b.rollbackError(errors.New("incomplete host audit"))
+	}
+	// The original connection may have gone away during the SSH restart.
+	return b.disarm(ctx, remote{runner: r, sudo: true})
+}
+
+type remote struct {
+	runner sshclient.Runner
+	sudo   bool
+}
+
+func closeRunner(r sshclient.Runner) {
+	if c, ok := r.(io.Closer); ok {
+		c.Close()
+	}
+}
+
+// Never copy remote output, argv or transport errors into diagnostics.
+// In particular tailscale up can include the auth key in its response.
+func (r remote) read(ctx context.Context, args ...string) (string, error) {
+	command := args[0]
+	if r.sudo {
+		args = append([]string{"sudo", "-n", "--"}, args...)
+	}
+	result, err := r.runner.Run(ctx, args...)
+	if err != nil || result.ExitCode != 0 {
+		return "", fmt.Errorf("%s failed (exit %d)", command, result.ExitCode)
+	}
+	return result.Stdout, nil
+}
+
+func (r remote) run(ctx context.Context, args ...string) error {
+	_, err := r.read(ctx, args...)
+	return err
+}
+
+func (r remote) write(ctx context.Context, file render.File, mode os.FileMode) error {
+	if err := r.runner.WriteFile(ctx, file.Path, []byte(file.Content), mode, r.sudo); err != nil {
+		return fmt.Errorf("cannot write %s", file.Path)
+	}
+	return nil
+}

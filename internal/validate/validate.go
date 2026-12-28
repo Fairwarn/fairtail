@@ -75,22 +75,29 @@ func Ports(values []string) ([]int, error) {
 
 // PublicKey accepts one bare OpenSSH public key, with an optional comment.
 func PublicKey(value string) error {
+	_, err := LoadPublicKey(value)
+	return err
+}
+
+// LoadPublicKey returns the validated key without comments. Read the file
+// only once so installation always uses the bytes that passed validation.
+func LoadPublicKey(value string) (string, error) {
 	const maxKeySize = 16 << 10
 	invalid := errors.New("--pubkey must be a file or a single SSH public key")
 	data := []byte(value)
 	if !strings.ContainsAny(value, "\r\n") {
 		if info, err := os.Stat(value); err == nil {
 			if !info.Mode().IsRegular() || info.Size() > maxKeySize {
-				return invalid
+				return "", invalid
 			}
 			file, err := os.Open(value)
 			if err != nil {
-				return invalid
+				return "", invalid
 			}
 			defer file.Close()
 			data, err = io.ReadAll(io.LimitReader(file, maxKeySize+1))
 			if err != nil {
-				return invalid
+				return "", invalid
 			}
 		}
 	}
@@ -99,14 +106,14 @@ func PublicKey(value string) error {
 		data = bytes.TrimSuffix(data, []byte("\r"))
 	}
 	if len(data) > maxKeySize || bytes.ContainsAny(data, "\r\n\x00") {
-		return invalid
+		return "", invalid
 	}
 	key, _, options, rest, err := ssh.ParseAuthorizedKey(data)
 	if err != nil || len(options) != 0 || len(rest) != 0 || string(bytes.Fields(data)[0]) != key.Type() {
-		return invalid
+		return "", invalid
 	}
 	if _, ok := key.(*ssh.Certificate); ok {
-		return errors.New("--pubkey must be a public key without an OpenSSH certificate")
+		return "", errors.New("--pubkey must be a public key without an OpenSSH certificate")
 	}
-	return nil
+	return strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), nil
 }

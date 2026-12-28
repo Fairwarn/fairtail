@@ -12,16 +12,18 @@
 ## Why Fairtail
 
 One mistake while editing SSH or firewall rules by hand can lock you out of a fresh VPS.
-Before closing public port 22, `fairtail up` will open a new SSH session over Tailscale from your laptop and arm a 75-second rollback.
-If you lose the connection, the server will restore its previous SSH and firewall settings on its own.
+Before closing public port 22, `fairtail up` opens a new SSH session over Tailscale from your laptop and arms a 75-second rollback.
+If you lose the connection, the server restores its previous SSH and firewall settings on its own.
 
 ## Commands and quickstart
+
+All four commands are implemented. Setup, reboot and forced rollback on a fresh VM are next for v0.1.
 
 | Command | Status | What it does |
 | --- | --- | --- |
 | `fairtail plan` | Available now | Preview all five configuration files and the matching Tailscale policy. |
 | `fairtail acl snippet` | Available now | Print just the policy snippet and its access test. |
-| `fairtail up` | [In progress for v0.1](SPEC.md) | Set up the VPS and verify SSH access twice. |
+| `fairtail up` | Available now | Set up the VPS and verify SSH access twice. |
 | `fairtail check` | Available now | Audit the server over Tailscale without changing it. |
 
 `plan` and `acl snippet` run offline. [Build Fairtail](#build-from-source), then point `--pubkey` at your SSH public key.
@@ -87,10 +89,25 @@ Pass `--json` to print the report to stdout for scripts. The exit code is 0 when
 
 ## How `fairtail up` stays lockout-safe
 
-The [v0.1 design](SPEC.md) uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.
+Start with a fresh supported host, root or passwordless sudo, and a working `nft list ruleset`. Disable conflicting firewall managers before running Fairtail. The new user gets passwordless sudo.
+Review the policy with `plan` and make sure your tailnet permits SSH to the tag before joining.
+
+```sh
+./fairtail up root@example.org --user ops --pubkey ~/.ssh/id_ed25519.pub \
+  --identity ~/.ssh/id_ed25519 --tag tag:web --allow-public-tcp 443 \
+  --auth-key-file ./join.key
+```
+
+Use a single-use, tag-scoped key. `--auth-key-file` takes precedence over `FAIRTAIL_TS_AUTHKEY`. Never pass the key on the command line.
+Fairtail checks both addresses against `~/.ssh/known_hosts` or `--known-hosts`. Use `--tailscale-known-hosts` for a separate file. If the new address is unknown, verify the fingerprint independently, add the verified entry, then retry with a fresh key. Keep console access available during VM testing.
+
+`--timeout` defaults to two minutes per connection or command. `--rollback` defaults to 75 seconds (minimum 15 seconds). The timer and snapshots live under `/run` and do not survive a reboot.
+Exit codes are 0 for success, 1 for a failed bootstrap or proof and 2 for invalid inputs or an initial connection failure.
+
+Fairtail uses OpenSSH over Tailscale. An existing SSH session can stay open even when new logins fail, so both tests start fresh from your laptop.
 
 1. **Prepare the VPS.** Check the OS, systemd, privileges and inputs. Create a non-root sudo user, install your public key, set kernel options and enable security updates.
-2. **Join Tailscale.** Use a single-use key scoped to the server's tag. Delete the temporary key file after the join attempt.
+2. **Join Tailscale.** Use a single-use key scoped to the server's tag. Delete the temporary key file after the join attempt. A separate three-minute timer handles cleanup if the laptop disconnects.
 3. **Test SSH over Tailscale.** Sign in as the new user and run `id && sudo -n true`. If that fails, leave public SSH and the firewall untouched.
 4. **Arm rollback.** Save the SSH configuration and firewall rules. Start a 75-second timer with `systemd-run` and confirm it's active.
 5. **Restrict access.** Validate the proposed `sshd` and `nftables` settings, apply the firewall rules and reload SSH.
@@ -98,7 +115,7 @@ The [v0.1 design](SPEC.md) uses OpenSSH over Tailscale. An existing SSH session 
 
 ## What it configures
 
-`fairtail plan` prints the same five files that `fairtail up` will install.
+`fairtail plan` prints the same five files that `fairtail up` installs.
 
 | File | Effect |
 | --- | --- |
