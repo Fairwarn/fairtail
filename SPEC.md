@@ -5,7 +5,7 @@ only clients on the tailnet can connect to services remotely. An operator
 can explicitly allow individual public TCP ports other than SSH.
 
 This document describes the target behavior. The CLI currently supports
-help, version, plan and ACL snippet output.
+help, version, plan, check and ACL snippet output.
 
 ## Boundaries
 

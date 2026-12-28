@@ -16,6 +16,8 @@ const usage = `Usage: fairtail [--help | --version | version]
 
   fairtail plan --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
+  fairtail check USER@HOST [--identity FILE] [--known-hosts FILE] [--port N]
+                 [--allow-public-tcp PORTS]... [--json] [--timeout DURATION] [--no-sudo]
   fairtail acl snippet --tag TAG --admin PRINCIPAL [--test-src PRINCIPAL]
 
   -h, --help          Show this help
@@ -41,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	switch args[0] {
+	case "check":
+		return runCheck(args[1:], stdout, stderr, auditHost)
 	case "plan":
 		return preview(args[1:], true, stdout, stderr)
 	case "acl":
