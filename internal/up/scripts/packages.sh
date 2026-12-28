@@ -5,6 +5,6 @@ for pkg in sudo unattended-upgrades nftables; do
     fi
 done
 if [ "$#" -gt 0 ]; then
-    apt-get -o DPkg::Lock::Timeout=60 update
+    apt_update
     DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends "$@"
 fi

@@ -3,6 +3,7 @@ package sshclient
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,10 +26,11 @@ type Config struct {
 	Port int // Defaults to 22.
 	User string
 
-	IdentityFile      string              // Tried before SSH_AUTH_SOCK.
-	KnownHostsFiles   []string            // Defaults to ~/.ssh/known_hosts.
-	HostKeyCallback   ssh.HostKeyCallback // Overrides KnownHostsFiles.
-	HostKeyAlgorithms []string            // Overrides automatic algorithm selection.
+	IdentityFile       string              // Tried before SSH_AUTH_SOCK.
+	PreferredPublicKey ssh.PublicKey       // Tried first among keys from SSH_AUTH_SOCK.
+	KnownHostsFiles    []string            // Defaults to ~/.ssh/known_hosts.
+	HostKeyCallback    ssh.HostKeyCallback // Overrides KnownHostsFiles.
+	HostKeyAlgorithms  []string            // Overrides automatic algorithm selection.
 
 	DialTimeout    time.Duration // Includes authentication. Defaults to 15s.
 	CommandTimeout time.Duration // Defaults to the caller's context deadline.
@@ -89,7 +91,7 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	auth, err := authentication(ctx, cfg.IdentityFile)
+	auth, err := authentication(ctx, cfg.IdentityFile, cfg.PreferredPublicKey)
 	if err != nil {
 		return nil, err
 	}
@@ -232,7 +234,7 @@ func authorityLines(name string) (map[int]bool, error) {
 
 // Offer each source once. Only open the socket if the identity was absent
 // or rejected, and keep it open for signing until the handshake finishes.
-func authentication(ctx context.Context, identity string) (ssh.ClientAuthCallback, error) {
+func authentication(ctx context.Context, identity string, preferred ssh.PublicKey) (ssh.ClientAuthCallback, error) {
 	socket := os.Getenv("SSH_AUTH_SOCK")
 	var key ssh.Signer
 	if identity != "" {
@@ -271,6 +273,20 @@ func authentication(ctx context.Context, identity string) (ssh.ClientAuthCallbac
 		socket = ""
 		// Dial cancels this context on return, even on success.
 		context.AfterFunc(ctx, func() { conn.Close() })
-		return ssh.PublicKeysCallback(agent.NewClient(conn).Signers), nil
+		return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+			signers, err := agent.NewClient(conn).Signers()
+			if err != nil || preferred == nil {
+				return signers, err
+			}
+			want := preferred.Marshal()
+			for i, signer := range signers {
+				if bytes.Equal(signer.PublicKey().Marshal(), want) {
+					copy(signers[1:], signers[:i])
+					signers[0] = signer
+					break
+				}
+			}
+			return signers, nil
+		}), nil
 	}, nil
 }

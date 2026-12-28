@@ -49,6 +49,7 @@ Validate inputs before making any remote change.
 | `--tag` | Match `^tag:[a-z0-9][a-z0-9-]{0,62}$` |
 | `--pubkey` | Parse the authorized key with `ssh.ParseAuthorizedKey` |
 | `--allow-public-tcp` | Accept integers from 1 to 65535 and exclude SSH |
+| `--port` | Accept integers from 1 to 65535 and exclude it from `--allow-public-tcp` |
 
 Verify SSH host keys on each connection. Keep private keys on the laptop.
 Use SFTP or stream file contents over standard input, optionally encoded
@@ -101,7 +102,7 @@ use identical templates.
    Tailscale and run all the checks below. Only after every check passes,
    stop the timer and delete the rollback directory. On failure or
    disconnect, leave the timer and snapshots intact for automatic recovery.
-8. **Print policy.** Show the matching HuJSON snippet and its tests.
+8. **Print policy.** Show the HuJSON snippet for `--port` (22 by default) and its tests.
 
 ### Configuration applied in step 6
 
@@ -131,8 +132,8 @@ Rollback restores the previous SSH service and socket states.
 
 In `nftables.conf`, create table `inet fairtail`. Drop input by default.
 Allow loopback, established and related traffic, traffic on `tailscale0`,
-ICMPv4, ICMPv6 and the requested public TCP ports. Drop forwarded traffic
-and accept outbound traffic.
+link-local DHCPv6 replies to UDP port 546, ICMPv4, ICMPv6 and the requested
+public TCP ports. Drop forwarded traffic and accept outbound traffic.
 
 ### `fairtail check <user@tailscale-host>`
 
@@ -154,7 +155,8 @@ Connect over SSH via Tailscale and perform a read-only audit.
   absent or inactive and persistently disabled or masked. Check the
   service drop-in for `After=tailscaled.service` and an `ExecStartPre`
   command that waits for `tailscale0`.
-- Inspect `nft list ruleset` for active default-deny input and forward
+- Require an enabled `nftables.service` so the rules return after a reboot.
+  Inspect `nft list ruleset` for active default-deny input and forward
   chains. Reject input accepts outside the baseline above, forwarded
   accepts, UFW tables or chains, enabled UFW configuration and active firewalld.
 - Require the `unattended-upgrades` package, enabled and active timers
@@ -168,9 +170,9 @@ success, `1` for drift or failed checks and `2` for usage or connection errors.
 ### `fairtail acl snippet`
 
 Render minimal HuJSON containing `tagOwners`, `grants` and `tests` for
-`--tag` and `--admin`. Tests use the admin by default. For
-`--admin autogroup:admin`, supply a user email or group with `--test-src`.
-Leave live policy unchanged.
+`--tag` and `--admin`, allowing TCP port `--port` (22 by default). Tests
+use the admin by default. For `--admin autogroup:admin`, supply a user
+email or group with `--test-src`. Leave live policy unchanged.
 
 ## Delivery and verification
 

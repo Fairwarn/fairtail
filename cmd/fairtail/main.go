@@ -1,10 +1,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/ui"
@@ -16,6 +18,7 @@ const usage = `Usage: fairtail [--help | --version | version]
 
   fairtail plan --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
+                [--port N]
   fairtail up USER@HOST --user NAME --pubkey FILE_OR_KEY --tag TAG [--admin PRINCIPAL]
               [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--auth-key-file FILE]
               [--identity FILE] [--known-hosts FILE] [--tailscale-known-hosts FILE]
@@ -23,7 +26,7 @@ const usage = `Usage: fairtail [--help | --version | version]
               Supply the join key via --auth-key-file or FAIRTAIL_TS_AUTHKEY.
   fairtail check USER@HOST [--identity FILE] [--known-hosts FILE] [--port N]
                  [--allow-public-tcp PORTS]... [--json] [--timeout DURATION] [--no-sudo]
-  fairtail acl snippet --tag TAG --admin PRINCIPAL [--test-src PRINCIPAL]
+  fairtail acl snippet --tag TAG --admin PRINCIPAL [--test-src PRINCIPAL] [--port N]
 
   -h, --help          Show this help
       --version       Print the version and commit (alias: version)`
@@ -71,10 +74,12 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("fairtail", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var tag, admin, key, testSrc string
+	var port int
 	placeholder := true
 	var config render.Config
 	var ports []string
 	flags.StringVar(&tag, "tag", "", "Tailscale tag")
+	flags.IntVar(&port, "port", 22, "SSH port allowed in the policy snippet")
 	if plan {
 		admin = "group:ops"
 		flags.StringVar(&config.User, "user", "", "non-root username")
@@ -100,6 +105,9 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 		ui.New(stderr).Error(err.Error())
 		return 2
 	}
+	if port < 1 || port > 65535 {
+		return fail(errors.New("--port must be between 1 and 65535"))
+	}
 	if err := validate.Tag(tag); err != nil {
 		return fail(err)
 	}
@@ -121,7 +129,7 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 	if err := validate.TestSource(testSrc); err != nil {
 		return fail(err)
 	}
-	acl, err := render.ACL(tag, admin, testSrc)
+	acl, err := render.ACL(tag, admin, testSrc, port)
 	if err != nil {
 		return fail(err)
 	}
@@ -135,6 +143,9 @@ func preview(args []string, plan bool, stdout, stderr io.Writer) int {
 		config.Ports, err = validate.Ports(ports)
 		if err != nil {
 			return fail(err)
+		}
+		if slices.Contains(config.Ports, port) {
+			return fail(errors.New("--allow-public-tcp cannot include the SSH port"))
 		}
 		if err := validate.PublicKey(key); err != nil {
 			return fail(err)

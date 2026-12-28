@@ -11,7 +11,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/render"
@@ -73,6 +75,7 @@ func newHost(t *testing.T) *machine {
 		"ss -H -tulnp":                      "tcp LISTEN 0 128 100.64.0.12:22 0.0.0.0:*\ntcp LISTEN 0 128 0.0.0.0:443 0.0.0.0:*",
 		"systemctl show --property=LoadState,ActiveState,UnitFileState ssh.socket":  "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled",
 		"systemctl show --property=LoadState,ActiveState,UnitFileState ssh.service": "LoadState=loaded\nActiveState=active\nUnitFileState=enabled",
+		"systemctl is-enabled nftables.service":                                     "enabled",
 		"systemctl is-enabled apt-daily.timer":                                      "enabled",
 		"systemctl is-enabled apt-daily-upgrade.timer":                              "enabled",
 		"systemctl show --property=ActiveState --value apt-daily.timer":             "active",
@@ -244,6 +247,9 @@ func TestBootstrap(t *testing.T) {
 				t.Fatal(m.dials)
 			}
 			for _, cfg := range m.dials[1:] {
+				if cfg.PreferredPublicKey == nil || strings.TrimSpace(string(ssh.MarshalAuthorizedKey(cfg.PreferredPublicKey))) != publicKey {
+					t.Fatal("missing preferred login key")
+				}
 				if cfg.Host != ip || cfg.User != "ops" || cfg.IdentityFile != "id" || cfg.HostKeyCallback != nil || !slices.Equal(cfg.KnownHostsFiles, []string{"tailnet"}) {
 					t.Fatal(cfg)
 				}
@@ -271,7 +277,7 @@ func TestBootstrap(t *testing.T) {
 					t.Fatal(out)
 				}
 			}
-			acl, _ := render.ACL(m.opts.Tag, m.opts.Admin, m.opts.TestSource)
+			acl, _ := render.ACL(m.opts.Tag, m.opts.Admin, m.opts.TestSource, 22)
 			if !strings.Contains(out, "ssh ops@"+ip+"\n") || !strings.HasSuffix(out, acl) {
 				t.Fatal(out)
 			}
@@ -352,26 +358,34 @@ func TestAbortBeforeArm(t *testing.T) {
 func TestArmedFailures(t *testing.T) {
 	for _, failure := range []string{testSSH, checkNFT, applyNFT, "connection", "ss -H", "drift", rollbackDir + "/new-nftables.conf"} {
 		t.Run(failure, func(t *testing.T) {
-			m := newHost(t)
-			m.opts.Rollback = 20 * time.Second
-			switch failure {
-			case "connection":
-				m.dialFailure = 3
-			case "drift":
-				m.drift = true
-			default:
-				m.fail = failure
-				m.drop = failure == "ss -H"
+			check := func(t *testing.T) {
+				m := newHost(t)
+				m.opts.Rollback = 20 * time.Second
+				switch failure {
+				case "connection":
+					m.dialFailure = 3
+				case "drift":
+					m.drift = true
+				default:
+					m.fail = failure
+					m.drop = failure == "ss -H"
+				}
+				m.run("rollback timer will restore access")
+				m.sequence(arm+" --on-active=20s", checkTimer)
+				m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
+				if failure == checkNFT || failure == testSSH {
+					m.forbid(applyNFT, "reload-or-restart ssh.service", "restart ssh.service", "dial 3")
+				}
+				if failure == "connection" && len(m.dials) != 22 {
+					t.Fatalf("expected twenty retries, got %d", len(m.dials)-2)
+				}
 			}
-			m.run("rollback timer will restore access")
-			m.sequence(arm+" --on-active=20s", checkTimer)
-			m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
-			if failure == "connection" && len(m.dials) != 8 {
-				t.Fatalf("expected six attempts, got %d", len(m.dials)-2)
+			// A refused connection is retried for five seconds.
+			if failure == "connection" {
+				synctest.Test(t, check)
+				return
 			}
-			if failure == checkNFT || failure == testSSH {
-				m.forbid(applyNFT, "reload-or-restart ssh.service", "restart ssh.service", "dial 3")
-			}
+			check(t)
 		})
 	}
 }
@@ -431,4 +445,53 @@ func TestNoVerifiedKey(t *testing.T) {
 	m.opts.TailscaleKnownHosts = ""
 	m.run("verified host key")
 	m.forbid(packages, "write ", "secret ")
+}
+
+func TestCustomSSHPort(t *testing.T) {
+	m := newHost(t)
+	m.opts.SSH.Port = 2222
+	out := m.run("")
+	for _, want := range []string{"ssh -p 2222 ops@", `"tcp:2222"`, `"tag:web:2222"`} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+}
+
+func TestReconnectRetryWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start, attempts := time.Now(), 0
+		b := bootstrap{dial: func(context.Context, sshclient.Config) (sshclient.Runner, error) {
+			attempts++
+			if time.Since(start) >= 5*time.Second {
+				t.Fatal("retried after deadline")
+			}
+			return nil, syscall.ECONNREFUSED
+		}}
+		_, err := b.reconnect(t.Context())
+		if !errors.Is(err, syscall.ECONNREFUSED) || attempts != 20 || time.Since(start) < 4750*time.Millisecond {
+			t.Fatalf("reconnect stopped after %s and %d attempts with %v", time.Since(start), attempts, err)
+		}
+	})
+}
+
+func TestReconnectSlowHandshake(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		b := bootstrap{dial: func(ctx context.Context, _ sshclient.Config) (sshclient.Runner, error) {
+			attempts++
+			if attempts == 1 {
+				return nil, syscall.ECONNREFUSED
+			}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(6 * time.Second):
+				return &session{}, nil
+			}
+		}}
+		if _, err := b.reconnect(t.Context()); err != nil || attempts != 2 {
+			t.Fatalf("got %d attempts, err %v", attempts, err)
+		}
+	})
 }

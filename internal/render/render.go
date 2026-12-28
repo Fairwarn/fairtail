@@ -68,6 +68,12 @@ func build(config Config, targets []target) ([]File, error) {
 	return out, nil
 }
 
-func ACL(tag, admin, testSrc string) (string, error) {
-	return execute("acl", struct{ Tag, Admin, TestSrc string }{tag, admin, testSrc})
+func ACL(tag, admin, testSrc string, port int) (string, error) {
+	if port == 0 {
+		port = 22
+	}
+	return execute("acl", struct {
+		Tag, Admin, TestSrc string
+		Port                int
+	}{tag, admin, testSrc, port})
 }

@@ -65,6 +65,7 @@ func startServer(t *testing.T, handle handler, extraHosts ...ssh.Signer) *testSe
 		t.Fatal(err)
 	}
 	cfg := &ssh.ServerConfig{
+		MaxAuthTries: 3,
 		PublicKeyCallback: func(meta ssh.ConnMetadata, offered ssh.PublicKey) (*ssh.Permissions, error) {
 			if meta.User() != "ops" || !bytes.Equal(user.Marshal(), offered.Marshal()) {
 				return nil, errors.New("unauthorized")

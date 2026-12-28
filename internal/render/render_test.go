@@ -41,6 +41,7 @@ func TestFiles(t *testing.T) {
 				`iifname "lo" accept`,
 				"ct state established,related accept",
 				`iifname "tailscale0" accept`,
+				"ip6 saddr fe80::/10 udp dport 546 accept",
 				"meta l4proto { icmp, ipv6-icmp } accept",
 				"hook forward priority filter; policy drop;",
 				"hook output priority filter; policy accept;",
@@ -81,7 +82,7 @@ func TestFiles(t *testing.T) {
 }
 
 func TestACL(t *testing.T) {
-	got, err := ACL("tag:web", "group:ops", "group:ops")
+	got, err := ACL("tag:web", "group:ops", "group:ops", 0)
 	const want = `{
   "tagOwners": {
     "tag:web": ["group:ops"]

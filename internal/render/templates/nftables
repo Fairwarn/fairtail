@@ -9,6 +9,7 @@ table inet fairtail {
         iifname "lo" accept
         ct state established,related accept
         iifname "tailscale0" accept
+        ip6 saddr fe80::/10 udp dport 546 accept
         meta l4proto { icmp, ipv6-icmp } accept
 {{if .Ports}}        tcp dport { {{range $i, $port := .Ports}}{{if $i}}, {{end}}{{$port}}{{end}} } accept
 {{end}}    }
