@@ -254,7 +254,7 @@ func TestBootstrap(t *testing.T) {
 					t.Fatal(cfg)
 				}
 			}
-			m.sequence(firewall, packages, account, authorizedKeys, "visudo -cf", "sysctl -p",
+			m.sequence(firewall, packages, firewall, account, authorizedKeys, "visudo -cf", "sysctl -p",
 				"enable --now apt-daily.timer apt-daily-upgrade.timer", tailscalePackage, "enable --now tailscaled.service",
 				"secret "+secretPath, join, removeSecret, "tailscale ip -4", "dial 2 ops@"+ip, "2 "+probe, "close 2",
 				snapshot, "write "+rollbackDir+"/restore.sh", arm+" --on-active=75s", checkTimer,
@@ -286,6 +286,31 @@ func TestBootstrap(t *testing.T) {
 				if m.writes[file.Path] != file.Content && m.writes[rollbackDir+"/new-"+filepath.Base(file.Path)] != file.Content {
 					t.Error(file.Path)
 				}
+			}
+		})
+	}
+}
+
+func TestFreshHostNFT(t *testing.T) {
+	const probeNFT = "sh -c test -x /usr/sbin/nft || echo missing"
+	for _, tc := range []struct{ name, rules, want string }{
+		{"installed", "", ""},
+		{"unsupported kernel", "", "nf_tables"},
+		{"conflicting table", "table inet ufw { }", "UFW"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newHost(t)
+			m.output[probeNFT] = "missing\n"
+			m.output[firewall] = tc.rules
+			if tc.want == "nf_tables" {
+				m.fail = firewall
+			}
+			m.run(tc.want)
+			m.sequence(probeNFT, packages, firewall)
+			if tc.want != "" {
+				m.forbid(account, "write ", "secret ", tailscalePackage, join, arm, applyNFT)
+			} else {
+				m.sequence(packages, firewall, account, join, arm, applyNFT)
 			}
 		})
 	}

@@ -73,13 +73,26 @@ func (a audit) firewallManagers() error {
 // Preflight rejects conflicts before bootstrap changes any files. The
 // caller supplies a privileged reader so protected includes are checked.
 func Preflight(read osprofile.Read) error {
+	// Fresh cloud images may only get nft during package installation.
+	status, err := read("sh", "-c", "test -x /usr/sbin/nft || echo missing")
+	if err != nil {
+		return fmt.Errorf("check for nft: %w", err)
+	}
+	if strings.TrimSpace(status) != "missing" {
+		err = VerifyNFT(read)
+	}
 	a := audit{read: read}
+	return errors.Join(err, a.firewallManagers(), a.matchBlocks(), a.sshDefaults(), a.failedUnits())
+}
+
+// VerifyNFT checks kernel nf_tables support and rejects conflicting UFW rules.
+func VerifyNFT(read osprofile.Read) error {
 	rules, err := read("/usr/sbin/nft", "list", "ruleset")
 	if err != nil {
 		return fmt.Errorf("nft and kernel nf_tables support required: %w", err)
 	}
 	_, err = firewallTokens(rules)
-	return errors.Join(err, a.firewallManagers(), a.matchBlocks(), a.sshDefaults(), a.failedUnits())
+	return err
 }
 
 func firewallTokens(output string) ([]string, error) {
