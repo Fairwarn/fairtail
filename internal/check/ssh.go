@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"path"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -81,7 +79,7 @@ func socketListeners(output string, ips addresses) (string, error) {
 func (a audit) ssh() (string, error) {
 	detail, err := a.sshd("")
 	_, rootErr := a.sshd("user=root,host=localhost,addr=127.0.0.1")
-	err = errors.Join(err, rootErr, a.loginConfig(), a.matchBlocks(), a.ipErr, a.unitErr)
+	err = errors.Join(err, rootErr, a.loginConfig(), a.matchBlocks(), a.sshDefaults(), a.ipErr, a.unitErr)
 	if a.unit == a.profile.SSHSocket {
 		listen, socketErr := a.read("systemctl", "show", "--property=Listen", "--value", a.unit)
 		if socketErr == nil {
@@ -128,41 +126,6 @@ func (a audit) loginConfig() error {
 	}
 	_, err := a.sshd("user=" + user + ",host=localhost,addr=" + ip.String())
 	return err
-}
-
-// Two connection contexts cannot cover arbitrary Match criteria. Reject
-// conditional settings in the main file and every packaged drop-in.
-var matchDirective = regexp.MustCompile(`(?im)^[ \t]*match([ \t=\r]|$)`)
-
-func (a audit) matchBlocks() error {
-	const dir = "/etc/ssh/sshd_config.d"
-	names, err := a.read("find", dir, "-maxdepth", "1", "-name", "*.conf", "-print0")
-	if err != nil {
-		return err
-	}
-	files := []string{"/etc/ssh/sshd_config"}
-	if names != "" {
-		if !strings.HasSuffix(names, "\x00") {
-			return errors.New("incomplete SSH drop-in listing")
-		}
-		for name := range strings.SplitSeq(strings.TrimSuffix(names, "\x00"), "\x00") {
-			if path.Dir(name) != dir || !strings.HasSuffix(name, ".conf") {
-				return fmt.Errorf("invalid SSH drop-in %q", name)
-			}
-			files = append(files, name)
-		}
-	}
-	slices.Sort(files)
-	for _, file := range files {
-		text, err := a.readConfig(file)
-		if err != nil {
-			return err
-		}
-		if matchDirective.MatchString(text) {
-			return fmt.Errorf("unsupported Match block in %q", file)
-		}
-	}
-	return nil
 }
 
 func (a audit) boot() (string, error) {

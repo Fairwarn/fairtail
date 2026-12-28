@@ -56,28 +56,56 @@ func ActiveState(read Read, unit string) (string, error) {
 	return strings.TrimSpace(state), err
 }
 
-// SSHUnit returns the unit that owns the listening sockets. The service
-// can also be active after the first connection to a socket unit.
+type unitState struct {
+	load, active, enabled string
+}
+
+func inspectUnit(read Read, unit string) (unitState, error) {
+	output, err := read("systemctl", "show", "--property=LoadState,ActiveState,UnitFileState", unit)
+	if err != nil {
+		return unitState{}, err
+	}
+	var state unitState
+	for line := range strings.SplitSeq(output, "\n") {
+		key, value, _ := strings.Cut(line, "=")
+		switch key {
+		case "LoadState":
+			state.load = value
+		case "ActiveState":
+			state.active = value
+		case "UnitFileState":
+			state.enabled = value
+		}
+	}
+	return state, nil
+}
+
+// SSHUnit identifies socket activation even when the service is running.
+// For service activation, require the same configuration after a reboot.
 func (p Profile) SSHUnit(read Read) (string, error) {
-	state, err := ActiveState(read, p.SSHSocket)
+	socket, err := inspectUnit(read, p.SSHSocket)
 	if err != nil {
 		return "", err
 	}
-	switch state {
-	case "active":
+	if socket.active == "active" {
 		return p.SSHSocket, nil
-	case "inactive":
-		state, err = ActiveState(read, p.SSHService)
-		if err != nil {
-			return "", err
-		}
-		if state == "active" {
-			return p.SSHService, nil
-		}
-		return "", fmt.Errorf("%s state %q, expected active", p.SSHService, state)
-	default:
-		return "", fmt.Errorf("%s state %q", p.SSHSocket, state)
 	}
+	// A missing unit has an empty UnitFileState. A runtime mask or
+	// runtime enablement can disappear at reboot.
+	off := socket.load == "not-found" && socket.enabled == "" ||
+		socket.load == "masked" && socket.enabled == "masked" ||
+		socket.load == "loaded" && socket.enabled == "disabled"
+	if socket.active != "inactive" || !off {
+		return "", fmt.Errorf("%s must be inactive and disabled, masked or absent (got %q, %q, %q)", p.SSHSocket, socket.load, socket.active, socket.enabled)
+	}
+	service, err := inspectUnit(read, p.SSHService)
+	if err != nil {
+		return "", err
+	}
+	if service.load != "loaded" || service.active != "active" || service.enabled != "enabled" {
+		return "", fmt.Errorf("%s must be active and enabled (got %q, %q, %q)", p.SSHService, service.load, service.active, service.enabled)
+	}
+	return p.SSHService, nil
 }
 
 func checkAPT(read Read) (string, error) {
@@ -130,5 +158,12 @@ func checkAPT(read Read) (string, error) {
 	if upgrades == 0 {
 		return "", errors.New("expected non-zero APT::Periodic::Unattended-Upgrade")
 	}
-	return fmt.Sprintf("APT timers enabled and active, package list interval %dd, unattended upgrade interval %dd", refresh, upgrades), nil
+	status, err := read("dpkg-query", "-W", "-f=${Status}", "unattended-upgrades")
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(status) != "install ok installed" {
+		return "", fmt.Errorf("unattended-upgrades is not installed (status %q)", strings.TrimSpace(status))
+	}
+	return fmt.Sprintf("unattended-upgrades installed, APT timers enabled and active, package list interval %dd, unattended upgrade interval %dd", refresh, upgrades), nil
 }

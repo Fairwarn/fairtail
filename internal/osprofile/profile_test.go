@@ -50,6 +50,9 @@ func TestAPT(t *testing.T) {
 		{`APT::Periodic::Enable "0";` + "\n" + daily, false},
 	} {
 		_, err := checkAPT(func(argv ...string) (string, error) {
+			if argv[0] == "dpkg-query" {
+				return "install ok installed", nil
+			}
 			if argv[0] == "apt-config" {
 				return tc.config, nil
 			}

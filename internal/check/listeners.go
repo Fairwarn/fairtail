@@ -106,7 +106,9 @@ func udpException(process string, port int, read osprofile.Read) (string, error)
 	if err != nil {
 		return "", err
 	}
-	if !slices.Contains(paths, strings.TrimSuffix(exe, "\n")) {
+	// The running executable can outlive its directory entry during an upgrade.
+	exe = strings.TrimSuffix(strings.TrimSuffix(exe, "\n"), " (deleted)")
+	if !slices.Contains(paths, exe) {
 		return "", nil
 	}
 	return name, nil

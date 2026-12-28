@@ -76,7 +76,7 @@ Use the same public TCP exceptions you passed to `plan`.
 ```
 
 The audit checks TCP and UDP listeners, SSH settings, the SSH startup drop-in, firewall policies, automatic updates and failed systemd units.
-It requires `ssh.service` with its startup drop-in and flags an active `ssh.socket`, including on Ubuntu 24.04.
+It checks that `ssh.service` is active and enabled with its startup drop-in. An active or enabled `ssh.socket` fails the audit, including on Ubuntu 24.04.
 The report lists verified UDP exceptions for Tailscale and DHCP. Public TCP exceptions never apply to UDP.
 A local listener check cannot prove which ports are reachable from the internet.
 

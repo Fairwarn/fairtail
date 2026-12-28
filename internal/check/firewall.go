@@ -35,23 +35,8 @@ func block(tokens, header []string) []string {
 	return nil
 }
 
-// Check directory access before treating an absent config as disabled.
-const ufwPresence = `if [ -d /etc/ufw ] && [ ! -x /etc/ufw ]; then exit 1; fi
-if [ -e /etc/ufw/ufw.conf ] || [ -L /etc/ufw/ufw.conf ]; then echo present; else echo absent; fi`
-
 func (a audit) ufwConfig() error {
-	state, err := a.read("sh", "-c", ufwPresence)
-	if err != nil {
-		return err
-	}
-	switch strings.TrimSpace(state) {
-	case "absent":
-		return nil
-	case "present":
-	default:
-		return errors.New("cannot determine whether /etc/ufw/ufw.conf exists")
-	}
-	text, err := a.readConfig("/etc/ufw/ufw.conf")
+	text, err := a.optionalConfig("/etc/ufw/ufw.conf")
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
 
@@ -138,6 +139,26 @@ func (a audit) readConfig(file string) (string, error) {
 		return a.privileged("cat", file)
 	}
 	return text, err
+}
+
+// Distinguish a missing optional file from an inaccessible parent or a
+// dangling symlink. Pass paths as separate literal arguments.
+const configPresence = `if [ -d "$1" ] && [ ! -x "$1" ]; then exit 1; fi
+if [ -e "$2" ] || [ -L "$2" ]; then echo present; else echo absent; fi`
+
+func (a audit) optionalConfig(file string) (string, error) {
+	state, err := a.read("sh", "-c", configPresence, "sh", path.Dir(file), file)
+	if err != nil {
+		return "", err
+	}
+	switch strings.TrimSpace(state) {
+	case "absent":
+		return "", nil
+	case "present":
+		return a.readConfig(file)
+	default:
+		return "", fmt.Errorf("cannot determine whether %s exists", file)
+	}
 }
 
 func (a audit) publicListeners() (string, error) {

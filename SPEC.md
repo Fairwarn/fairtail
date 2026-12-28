@@ -140,15 +140,19 @@ Connect over SSH via Tailscale and perform a read-only audit.
   unverified owners. `--allow-public-tcp` never applies to UDP.
 - Inspect `sshd -T` globally, for root on loopback and for the login user
   at the Tailscale IPv4 address. Require a public key and disable root,
-  password and keyboard-interactive login. Reject `Match` blocks. Require
-  a Tailscale IPv4 listener and allow only loopback and Tailscale addresses.
-- Require an active `ssh.service` and inactive `ssh.socket`. Check the
+  password and keyboard-interactive login. Reject `Match` blocks in the
+  main file, drop-ins and recursively included files. Reject non-empty
+  `SSHD_OPTS` in `/etc/default/ssh`. Require a Tailscale IPv4 listener
+  and allow only loopback and Tailscale addresses.
+- Require an active, enabled `ssh.service`. The `ssh.socket` unit must be
+  absent or inactive and persistently disabled or masked. Check the
   service drop-in for `After=tailscaled.service` and an `ExecStartPre`
   command that waits for `tailscale0`.
 - Inspect `nft list ruleset` for active default-deny input and forward
   chains. Reject input accepts outside the baseline above, forwarded
   accepts, UFW tables or chains, enabled UFW configuration and active firewalld.
-- Require enabled and active `apt-daily.timer` and `apt-daily-upgrade.timer`,
+- Require the `unattended-upgrades` package, enabled and active timers
+  (`apt-daily.timer` and `apt-daily-upgrade.timer`),
   positive APT periodic intervals for package list updates and unattended
   upgrades, and no failed units in `systemctl --failed`.
 

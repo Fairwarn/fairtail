@@ -12,21 +12,27 @@ import (
 )
 
 const (
-	active      = "systemctl show --property=ActiveState --value "
-	listen      = "systemctl show --property=Listen --value ssh.socket"
-	dropIn      = "cat /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf"
-	sshd        = "/usr/sbin/sshd -T"
-	nft         = "/usr/sbin/nft list ruleset"
-	failed      = "systemctl --failed --no-legend --plain"
-	sudo        = "sudo -n -- "
-	ss          = "ss -H -tulnp"
-	rootConfig  = sshd + " -C user=root,host=localhost,addr=127.0.0.1"
-	loginConfig = sshd + " -C user=ops,host=localhost,addr=100.64.0.12"
-	mainConfig  = "cat /etc/ssh/sshd_config"
-	sshDropIn   = "/etc/ssh/sshd_config.d/00-fairtail.conf"
-	sshFiles    = "find /etc/ssh/sshd_config.d -maxdepth 1 -name *.conf -print0"
-	ufwCheck    = "sh -c " + ufwPresence
-	ufwFile     = "cat /etc/ufw/ufw.conf"
+	unitShow         = "systemctl show --property=LoadState,ActiveState,UnitFileState "
+	serviceState     = unitShow + "ssh.service"
+	socketState      = unitShow + "ssh.socket"
+	packageStatus    = "dpkg-query -W -f=${Status} unattended-upgrades"
+	active           = "systemctl show --property=ActiveState --value "
+	listen           = "systemctl show --property=Listen --value ssh.socket"
+	dropIn           = "cat /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf"
+	sshd             = "/usr/sbin/sshd -T"
+	nft              = "/usr/sbin/nft list ruleset"
+	failed           = "systemctl --failed --no-legend --plain"
+	sudo             = "sudo -n -- "
+	ss               = "ss -H -tulnp"
+	rootConfig       = sshd + " -C user=root,host=localhost,addr=127.0.0.1"
+	loginConfig      = sshd + " -C user=ops,host=localhost,addr=100.64.0.12"
+	mainConfig       = "cat /etc/ssh/sshd_config"
+	sshDropIn        = "/etc/ssh/sshd_config.d/00-fairtail.conf"
+	sshFiles         = "find -H /etc/ssh/sshd_config.d -mindepth 1 -maxdepth 1 -name *.conf -print0"
+	ufwCheck         = "sh -c " + configPresence + " sh /etc/ufw /etc/ufw/ufw.conf"
+	sshDefaultsCheck = "sh -c " + configPresence + " sh /etc/default /etc/default/ssh"
+	sshDefaultsFile  = "cat /etc/default/ssh"
+	ufwFile          = "cat /etc/ufw/ufw.conf"
 )
 
 type fakeRunner struct {
@@ -47,8 +53,9 @@ func healthy(t *testing.T) *fakeRunner {
 		"id -u":                                "0\n",
 		"ip -j address show dev tailscale0":    link,
 		ss:                                     sockets,
-		active + "ssh.socket":                  "inactive\n",
-		active + "ssh.service":                 "active\n",
+		socketState:                            "LoadState=loaded\nActiveState=inactive\nUnitFileState=disabled\n",
+		serviceState:                           "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n",
+		packageStatus:                          "install ok installed",
 		sshd:                                   config,
 		rootConfig:                             config,
 		loginConfig:                            config,
@@ -57,6 +64,8 @@ func healthy(t *testing.T) *fakeRunner {
 		"cat " + sshDropIn:                     files[0].Content,
 		dropIn:                                 files[1].Content,
 		nft:                                    files[2].Content,
+		sshDefaultsCheck:                       "present",
+		sshDefaultsFile:                        "SSHD_OPTS=\n",
 		ufwCheck:                               "absent\n",
 		active + "firewalld.service":           "inactive",
 		"systemctl is-enabled apt-daily.timer": "enabled",
@@ -127,7 +136,7 @@ func TestReadOnly(t *testing.T) {
 func TestSocketActivation(t *testing.T) {
 	f := healthy(t)
 	f.output["cat /etc/os-release"] = "ID=ubuntu\nVERSION_ID=24.04"
-	f.output[active+"ssh.socket"] = "active"
+	f.output[socketState] = "LoadState=loaded\nActiveState=active\nUnitFileState=enabled\n"
 	f.output[listen] = "100.64.0.12:22 (Stream)"
 	blocked := f.check(Options{}, "ssh", "boot")
 	if !strings.Contains(blocked.Checks[1].Detail, "disable it and enable ssh.service") {
@@ -148,6 +157,7 @@ func TestProbeFailures(t *testing.T) {
 		{active + "firewalld.service", "active", "firewall"},
 		{failed, "example.service loaded failed failed Example", "health"},
 		{"apt-config dump", "", "health"},
+		{packageStatus, "deinstall ok config-files", "health"},
 		{active + "apt-daily.timer", "inactive", "health"},
 		{active + "apt-daily-upgrade.timer", "inactive", "health"},
 		{"systemctl is-enabled apt-daily.timer", "disabled", "health"},
@@ -200,7 +210,7 @@ func TestPrerequisites(t *testing.T) {
 	f.output["ip -j address show dev tailscale0"] = "[]"
 	f.check(Options{}, "listeners", "ssh")
 	f = healthy(t)
-	f.output[active+"ssh.service"] = "inactive"
+	f.output[serviceState] = "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled\n"
 	f.check(Options{}, "ssh", "boot")
 }
 
@@ -231,6 +241,9 @@ tcp LISTEN 0      128   100.64.0.12:22   0.0.0.0:* users:(("sshd",pid=105,fd=3),
 			t.Errorf("missing %s in %s", detail, report.Checks[0].Detail)
 		}
 	}
+	f.output["readlink /proc/101/exe"] = "/usr/sbin/tailscaled (deleted)\n"
+	f.output["readlink /proc/103/exe"] = "/usr/sbin/dhclient (deleted)\n"
+	f.check(Options{})
 	for _, bad := range []string{
 		strings.Replace(row, "tailscaled", "dhclient", 1),
 		strings.Replace(row, "tailscaled", "other", 1),
@@ -279,6 +292,29 @@ func TestBootOrdering(t *testing.T) {
 	} {
 		if bootOrdering(bad) {
 			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestSSHBootStates(t *testing.T) {
+	for _, tc := range []struct {
+		unit, state string
+		ok          bool
+	}{
+		{socketState, "LoadState=masked\nActiveState=inactive\nUnitFileState=masked", true},
+		{socketState, "LoadState=not-found\nActiveState=inactive\nUnitFileState=", true},
+		{socketState, "LoadState=loaded\nActiveState=inactive\nUnitFileState=enabled", false},
+		{socketState, "LoadState=masked\nActiveState=inactive\nUnitFileState=masked-runtime", false},
+		{socketState, "LoadState=loaded\nActiveState=inactive\nUnitFileState=", false},
+		{serviceState, "LoadState=loaded\nActiveState=active\nUnitFileState=disabled", false},
+		{serviceState, "LoadState=loaded\nActiveState=active\nUnitFileState=enabled-runtime", false},
+	} {
+		f := healthy(t)
+		f.output[tc.unit] = tc.state
+		if tc.ok {
+			f.check(Options{})
+		} else {
+			f.check(Options{}, "ssh", "boot")
 		}
 	}
 }
