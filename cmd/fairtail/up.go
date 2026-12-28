@@ -33,10 +33,13 @@ func runUp(args []string, stdout, stderr io.Writer, dial up.Dialer) int {
 func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty bool) int {
 	fail := func(msg string) int { ui.New(stderr).Error(msg); return 2 }
 	var opts up.Options
+	var yes bool
 	var target, knownHosts string
 	f := flag.NewFlagSet("up", flag.ContinueOnError)
 	f.SetOutput(io.Discard)
-	f.StringVar(&opts.User, "user", "", "non-root login")
+	f.BoolVar(&yes, "yes", false, "run without prompts")
+	f.StringVar(&opts.AuthKeyEnv, "auth-key-env", "FAIRTAIL_TS_AUTHKEY", "environment variable containing the join key")
+	f.StringVar(&opts.User, "user", "ops", "non-root login")
 	f.StringVar(&opts.Pubkey, "pubkey", "", "public key or file")
 	f.StringVar(&opts.Tag, "tag", "", "Tailscale tag")
 	f.StringVar(&opts.Admin, "admin", "group:ops", "administrator principal")
@@ -109,6 +112,14 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 		return fail(err.Error())
 	}
 	opts.TestSource = optsTest
+	tty = tty && !yes
+	opts.AllowBrowser = tty
+	if opts.AuthKeyEnv == "" {
+		return fail("--auth-key-env requires a variable name")
+	}
+	if err := opts.ValidateBeforeGeneration(); err != nil {
+		return fail(err.Error())
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	promptCtx, cancel := context.WithTimeout(ctx, opts.SSH.DialTimeout)
@@ -116,9 +127,6 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 	if opts.Pubkey == "" {
 		opts.Pubkey, err = findPublicKey(opts.SSH.IdentityFile)
 		if tty && errors.Is(err, errNoPublicKey) {
-			if err := opts.ValidateBeforeGeneration(); err != nil {
-				return fail(err.Error())
-			}
 			opts.Pubkey, err = offerKey(promptCtx, stderr)
 		}
 		if err != nil {
@@ -128,6 +136,7 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 		fmt.Fprintf(stderr, "Using SSH public key %q\n", opts.Pubkey)
 	}
 	if tty {
+		opts.Confirm = func(browser bool) error { return confirmUp(promptCtx, stderr, opts, browser) }
 		if knownHosts == "" {
 			opts.SSH.TrustUnknownHost = func(hostname string, _ net.Addr, key ssh.PublicKey) (bool, error) {
 				fmt.Fprintf(stderr, "Verify the %s host key for %s independently: %s\nTrust and save to known_hosts? [y/N]: ", key.Type(), hostname, ssh.FingerprintSHA256(key))
@@ -155,4 +164,25 @@ func runUpTerminal(args []string, stdout, stderr io.Writer, dial up.Dialer, tty 
 		return 1
 	}
 	return 0
+}
+
+func confirmUp(ctx context.Context, out io.Writer, opts up.Options, browser bool) error {
+	join := "auth key"
+	if browser {
+		join = "browser login"
+	}
+	if opts.Tag != "" {
+		join += " with " + opts.Tag
+	}
+	fmt.Fprintf(out, "Target: %s@%s\nAdmin: %s with SSH public key %q\nTailscale: %s\nSafety net: prove SSH over Tailscale before closing public port %d, with %gs auto-rollback\nProceed? [y/N]: ", opts.SSH.User, opts.SSH.Host, opts.User, opts.Pubkey, join, opts.SSH.Port, opts.Rollback.Seconds())
+	answer, err := terminalLine(ctx, false)
+	if err != nil {
+		return err
+	}
+	switch strings.ToLower(strings.TrimSpace(answer)) {
+	case "y", "yes":
+		return nil
+	default:
+		return errors.New("cancelled before connecting")
+	}
 }

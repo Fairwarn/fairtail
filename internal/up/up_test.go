@@ -280,7 +280,7 @@ func TestBootstrap(t *testing.T) {
 				}
 			}
 			acl, _ := render.ACL(m.opts.Tag, m.opts.Admin, m.opts.TestSource, 22)
-			if !strings.Contains(out, "ssh ops@"+ip+"\n") || !strings.HasSuffix(out, acl) {
+			if !strings.Contains(out, "ssh -i id ops@"+ip+"\n") || !strings.HasSuffix(out, acl) {
 				t.Fatal(out)
 			}
 			files, _ := render.Files(render.Config{User: "ops", IP: ip, Ports: []int{80, 443}})
@@ -484,7 +484,7 @@ func TestCustomSSHPort(t *testing.T) {
 	m := newHost(t)
 	m.opts.SSH.Port = 2222
 	out := m.run("")
-	for _, want := range []string{"ssh -p 2222 ops@", `"tcp:2222"`, `"tag:web:2222"`} {
+	for _, want := range []string{"ssh -p 2222 -i id ops@", `"tcp:2222"`, `"tag:web:2222"`} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %s", want, out)
 		}

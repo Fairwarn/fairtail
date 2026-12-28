@@ -253,3 +253,41 @@ func TestSecretFile(t *testing.T) {
 		t.Fatal("expected a redacted error")
 	}
 }
+
+func TestRunStream(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	c := startServer(t, func(ch ssh.Channel, command string) uint32 {
+		io.WriteString(ch, "out")
+		io.WriteString(ch.Stderr(), "err")
+		select {
+		case <-release:
+		case <-time.After(5 * time.Second):
+			t.Error("stream stalled")
+		}
+		return 0
+	}).dial(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	var out, diag bytes.Buffer
+	seen := make(chan string, 2)
+	done := make(chan error, 1)
+	go func() {
+		done <- c.RunStream(ctx, io.MultiWriter(&out, streamNotice(seen)), io.MultiWriter(&diag, streamNotice(seen)), "stream")
+	}()
+	for range 2 {
+		select {
+		case <-seen:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	cancel()
+	if err := <-done; !errors.Is(err, context.Canceled) || out.String() != "out" || diag.String() != "err" {
+		t.Fatal(err, &out, &diag)
+	}
+}
+
+type streamNotice chan string
+
+func (ch streamNotice) Write(p []byte) (int, error) { ch <- string(p); return len(p), nil }

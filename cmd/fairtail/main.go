@@ -19,12 +19,14 @@ const usage = `Usage: fairtail [--help | --version | version]
   fairtail plan --user NAME [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
                 [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--tailscale-ip IP]
                 [--identity FILE] [--port N]
-  fairtail up USER@HOST --user NAME [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
+  fairtail up USER@HOST [--user NAME] [--yes] [--pubkey FILE_OR_KEY] [--tag TAG] [--admin PRINCIPAL]
               [--test-src PRINCIPAL] [--allow-public-tcp PORTS]... [--auth-key-file FILE]
               [--identity FILE] [--known-hosts FILE] [--tailscale-known-hosts FILE]
               [--port N] [--timeout DURATION] [--rollback DURATION]
               --initial-host-key-file is an alias for --known-hosts.
-              Supply the join key via --auth-key-file or FAIRTAIL_TS_AUTHKEY.
+              The admin defaults to ops. Use browser login at a terminal.
+              --yes or non-terminal input requires --auth-key-file or FAIRTAIL_TS_AUTHKEY
+              (override the variable name with --auth-key-env NAME).
   fairtail check USER@HOST [--identity FILE] [--known-hosts FILE] [--port N]
                  [--allow-public-tcp PORTS]... [--json] [--timeout DURATION] [--no-sudo]
   fairtail acl snippet --tag TAG --admin PRINCIPAL [--test-src PRINCIPAL] [--port N]

@@ -125,6 +125,9 @@ func (b *bootstrap) join(ctx context.Context) error {
 const secretPath = "/run/fairtail-ts.authkey"
 
 func (b *bootstrap) authenticate(ctx context.Context) (err error) {
+	if b.secret == "" {
+		return b.browserLogin(ctx)
+	}
 	// If both connections are lost, the host still removes the key. The
 	// fixed unit name also prevents overlapping writes to the same path.
 	if err := b.host.run(ctx, "systemd-run", "--unit=fairtail-auth-cleanup",
