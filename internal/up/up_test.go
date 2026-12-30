@@ -17,10 +17,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/Fairwarn/fairtail/internal/check"
 	"github.com/Fairwarn/fairtail/internal/render"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 const (
@@ -67,7 +69,7 @@ func newHost(t *testing.T) *machine {
 	t.Helper()
 	t.Setenv("FAIRTAIL_TS_AUTHKEY", testSecret)
 	return &machine{t: t, mode: "service", failCode: 1, opts: Options{
-		SSH:  sshclient.Config{Host: "example.org", User: "root", KnownHostsFiles: []string{"public"}, IdentityFile: "id"},
+		SSH:  sshclient.Config{Host: "example.org", User: "root", KnownHostsFiles: []string{filepath.Join(t.TempDir(), "public")}, IdentityFile: "id"},
 		User: "ops", Tag: "tag:web", Admin: "group:ops", TestSource: "ops@example.org", Pubkey: publicKey + " comment",
 		TailscaleKnownHosts: "tailnet", AllowPublicTCP: []string{"443,80", "443"},
 	}, writes: map[string]string{}, output: map[string]string{
@@ -574,6 +576,87 @@ func TestPinnedHostAndReloadRetry(t *testing.T) {
 		if cfg.HostKeyCallback(ip+":22", &net.TCPAddr{}, other) == nil {
 			t.Fatal("accepted a different host key")
 		}
+	}
+}
+
+func TestCheckAfterBootstrap(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	path := filepath.Join(home, ".ssh", "known_hosts")
+	key := newKey(t)
+	for range 2 {
+		m := newHost(t)
+		m.opts.SSH.KnownHostsFiles = nil
+		m.opts.TailscaleKnownHosts = ""
+		m.hostKey = key
+		m.run("")
+		got, err := os.ReadFile(path)
+		if err != nil || string(got) != knownhosts.Line([]string{ip}, key)+"\n" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+		for name, mode := range map[string]os.FileMode{path: 0600, filepath.Dir(path): 0700} {
+			if info, err := os.Stat(name); err != nil || info.Mode().Perm() != mode {
+				t.Fatalf("wrong permissions on %s", name)
+			}
+		}
+
+		// A fresh check has only known_hosts, with no pin or trust prompt.
+		verify, err := knownhosts.New(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := verify(ip+":22", &net.TCPAddr{}, key); err != nil {
+			t.Fatal(err)
+		}
+		report, err := check.Run(t.Context(), &session{m, 4}, ip, check.Options{LoginUser: "ops", AllowPublicTCP: []int{80, 443}})
+		if err != nil || !report.Passed {
+			t.Fatalf("check ops@%s: %+v, %v", ip, report, err)
+		}
+	}
+}
+
+func TestSaveTailscaleKeyAfterVerification(t *testing.T) {
+	for _, tc := range []struct{ fail, want string }{
+		{probe, "SSH proof failed"},
+		{testSSH, "rollback timer"},
+		{"ss -H", "rollback timer"},
+		{stop, "disarm was not confirmed"},
+		{"", ""},
+	} {
+		m := newHost(t)
+		m.opts.TailscaleKnownHosts = ""
+		m.hostKey = newKey(t)
+		m.opts.SSH.Port = 2222
+		m.fail = tc.fail
+		m.run(tc.want)
+		got, err := os.ReadFile(m.opts.SSH.KnownHostsFiles[0])
+		if tc.fail != "" {
+			if !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("wrote known_hosts on failure at %q: %q, %v", tc.fail, got, err)
+			}
+		} else if err != nil || string(got) != knownhosts.Line([]string{"[" + ip + "]:2222"}, m.hostKey)+"\n" {
+			t.Fatalf("got %q, %v", got, err)
+		}
+	}
+}
+
+func TestWarnOnTailscaleKeyConflict(t *testing.T) {
+	m := newHost(t)
+	m.opts.TailscaleKnownHosts = ""
+	m.hostKey = newKey(t)
+	path := m.opts.SSH.KnownHostsFiles[0]
+	before := knownhosts.Line([]string{ip}, newKey(t))
+	if err := os.WriteFile(path, []byte(before), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out := m.run("")
+	m.sequence(stop)
+	if !strings.Contains(out, "host key changed for "+ip) || !strings.Contains(out, path+":1") {
+		t.Fatal(out)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != before {
+		t.Fatalf("changed known_hosts: %q, %v", got, err)
 	}
 }
 

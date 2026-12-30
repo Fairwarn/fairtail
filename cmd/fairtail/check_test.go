@@ -5,13 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/check"
 	"github.com/Fairwarn/fairtail/internal/sshclient"
+	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
 
 func testReport(pass bool) check.Report {
@@ -71,6 +76,35 @@ func TestCheckHuman(t *testing.T) {
 		if code != tc.code || diag.Len() != 0 || !strings.Contains(out.String(), "Result: "+tc.summary) || !strings.Contains(out.String(), "✓ ssh        evidence") {
 			t.Fatalf("%d %s %s", code, &out, &diag)
 		}
+	}
+}
+
+func TestCheckSavedTailscaleKey(t *testing.T) {
+	const ip = "100.64.0.12"
+	path := filepath.Join(t.TempDir(), "ssh", "known_hosts")
+	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(publicKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bootstrap := sshclient.Config{KnownHostsFiles: []string{path}, Port: 2222}
+	if err := bootstrap.SaveVerifiedHostKey(ip, key); err != nil {
+		t.Fatal(err)
+	}
+	audit := func(cfg sshclient.Config, opts check.Options) (check.Report, error) {
+		if cfg.User != "ops" || cfg.HostKeyCallback != nil || cfg.TrustUnknownHost != nil {
+			t.Fatal("expected non-interactive check using known_hosts")
+		}
+		verify, err := knownhosts.New(cfg.KnownHostsFiles...)
+		if err != nil {
+			return check.Report{}, err
+		}
+		addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+		return testReport(true), verify(addr, &net.TCPAddr{}, key)
+	}
+	var out, diag bytes.Buffer
+	args := []string{"ops@" + ip, "--known-hosts", path, "--port", "2222"}
+	if code := runCheck(args, &out, &diag, audit); code != 0 || diag.Len() != 0 || !strings.Contains(out.String(), "PASS (5/5 checks)") {
+		t.Fatalf("exit %d: %s %s", code, &out, &diag)
 	}
 }
 

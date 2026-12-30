@@ -310,11 +310,18 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 		b.tailSSH.HostKeyAlgorithms = nil
 		b.tailSSH.KnownHostsFiles = []string{b.TailscaleKnownHosts}
 	} else {
-		verified, ok := r.(interface{ HostKey() ssh.PublicKey })
-		if !ok || verified.HostKey() == nil {
+		key := verifiedHostKey(r)
+		if key == nil {
 			return errors.New("initial SSH connection did not provide a verified host key")
 		}
-		b.tailSSH.PinHostKey(verified.HostKey())
+		b.tailSSH.PinHostKey(key)
+	}
+	return nil
+}
+
+func verifiedHostKey(r sshclient.Runner) ssh.PublicKey {
+	if verified, ok := r.(interface{ HostKey() ssh.PublicKey }); ok {
+		return verified.HostKey()
 	}
 	return nil
 }
@@ -414,7 +421,18 @@ func (b *bootstrap) verify(ctx context.Context) error {
 		return b.rollbackError(errors.New("incomplete host audit"))
 	}
 	// The original connection may have gone away during the SSH restart.
-	return b.disarm(ctx, remote{runner: r, sudo: true})
+	if err := b.disarm(ctx, remote{runner: r, sudo: true}); err != nil {
+		return err
+	}
+
+	// The final connection may have used a separate --tailscale-known-hosts
+	// file. Record its key in the file that a subsequent check will read.
+	if key := verifiedHostKey(r); key != nil {
+		if err := b.SSH.SaveVerifiedHostKey(b.config.IP, key); err != nil {
+			ui.New(b.out).Warn("Could not save the Tailscale host key to known_hosts: " + b.diagnostic(err))
+		}
+	}
+	return nil
 }
 
 type remote struct {
