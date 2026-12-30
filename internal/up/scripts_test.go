@@ -41,6 +41,29 @@ func readFile(t *testing.T, file string) string {
 	return string(data)
 }
 
+func TestAccount(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires sh")
+	}
+	const stubs = `
+id() {
+    test "$*" = "-u $EXISTING" || return 1
+    echo 1000
+}
+useradd() { echo "useradd $*"; EXISTING=$4; }
+usermod() { echo "usermod $*"; }
+`
+	t.Setenv("EXISTING", "ubuntu")
+	for user, want := range map[string]string{
+		"ubuntu": "usermod -aG sudo ubuntu",
+		"ops":    "useradd --create-home --shell /bin/bash ops\nusermod -aG sudo ops",
+	} {
+		if got := shell(t, stubs+account, user); got != want {
+			t.Errorf("setting up %s: got %q, want %q", user, got, want)
+		}
+	}
+}
+
 func TestAuthorizedKeys(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires sh")

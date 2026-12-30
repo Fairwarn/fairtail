@@ -68,10 +68,16 @@ use identical templates.
 
 ### `fairtail up <user@host>`
 
-1. **Check prerequisites.** Confirm the OS release, systemd, root or sudo
-   access and all input constraints before writing files. Stop if there
-   are failed systemd units or a previous rollback needs attention.
-2. **Prepare the host.** Create a non-root sudo user. Set the SSH directory
+1. **Check prerequisites.** Connect as `root@<ip>` or a user with passwordless
+   sudo, such as `ubuntu@<ip>`. Check `id -u` before making changes. UID 0
+   needs no sudo. For other users, require `sudo -n true` and verify that
+   `sudo -n id -u` returns 0. Run privileged commands and file writes with
+   `sudo -n` in that case. Confirm the OS release, systemd and all input
+   constraints before writing files. Stop if any systemd units have failed
+   or a previous rollback needs attention.
+2. **Prepare the host.** Create or reuse the non-root account named by
+   `--user` (default `ops`), which may be the initial SSH user. Add it to
+   the sudo group and install the SSH key. Set the SSH directory
    mode to `0700` and the authorized keys file to `0600`. Install the
    `99-fairtail.conf` sysctl settings. Enable unattended security updates
    without automatic reboots. Write `/etc/systemd/resolved.conf.d/99-fairtail.conf`
@@ -84,9 +90,9 @@ use identical templates.
    and delete the file immediately on success or failure. Never put the
    key in logs, command arguments or persistent server storage. Record the
    host's Tailscale IPv4 address.
-4. **Prove access.** From the laptop, start a fresh SSH session as the new
-   user at the Tailscale address. Pin the host key verified on the initial
-   connection for both Tailscale sessions unless the operator supplies
+4. **Prove access.** From the laptop, start a fresh SSH session as the
+   configured user at the Tailscale address. Pin the host key verified on
+   the initial connection for both Tailscale sessions unless the operator supplies
    `--tailscale-known-hosts`. Check identity and privileges with
    `id && sudo -n true`. If this fails, stop with public SSH and the
    firewall untouched.

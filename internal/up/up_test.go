@@ -47,6 +47,8 @@ type machine struct {
 	log          []string
 	writes       map[string]string
 	fail         string
+	failCode     int
+	loginUID     int
 	drop, secret bool
 	dialFailure  int
 	retrySuccess bool
@@ -64,11 +66,12 @@ type session struct {
 func newHost(t *testing.T) *machine {
 	t.Helper()
 	t.Setenv("FAIRTAIL_TS_AUTHKEY", testSecret)
-	return &machine{t: t, mode: "service", opts: Options{
+	return &machine{t: t, mode: "service", failCode: 1, opts: Options{
 		SSH:  sshclient.Config{Host: "example.org", User: "root", KnownHostsFiles: []string{"public"}, IdentityFile: "id"},
 		User: "ops", Tag: "tag:web", Admin: "group:ops", TestSource: "ops@example.org", Pubkey: publicKey + " comment",
 		TailscaleKnownHosts: "tailnet", AllowPublicTCP: []string{"443,80", "443"},
 	}, writes: map[string]string{}, output: map[string]string{
+		"sudo -n -- id -u":        "0",
 		"sh -ec " + rollbackState: "clear",
 		"cat /etc/os-release":     "ID=debian\nVERSION_ID=13",
 		"systemctl show --property=ActiveState --value firewalld.service": "inactive",
@@ -107,7 +110,7 @@ func (s *session) Close() error {
 }
 
 func (s *session) WriteFile(_ context.Context, p string, data []byte, mode os.FileMode, sudo bool) error {
-	if sudo != (s.opts.SSH.User != "root") || s.number != 1 || strings.Contains(string(data), testSecret) {
+	if sudo != (s.loginUID != 0) || s.number != 1 || strings.Contains(string(data), testSecret) {
 		s.t.Fatal("unsafe write", p)
 	}
 	if p == rollbackDir+"/restore.sh" && (mode != 0700 || string(data) != restore) {
@@ -125,7 +128,7 @@ func (s *session) WriteFile(_ context.Context, p string, data []byte, mode os.Fi
 }
 
 func (s *session) WriteSecretFile(_ context.Context, p string, data []byte, mode os.FileMode, sudo bool) error {
-	if p != secretPath || mode != 0600 || string(data) != testSecret || sudo != (s.opts.SSH.User != "root") {
+	if p != secretPath || mode != 0600 || string(data) != testSecret || sudo != (s.loginUID != 0) || s.number != 1 {
 		s.t.Fatal("unsafe secret write")
 	}
 	s.log = append(s.log, "secret "+p)
@@ -137,14 +140,14 @@ func (s *session) WriteSecretFile(_ context.Context, p string, data []byte, mode
 }
 
 func (s *session) Run(ctx context.Context, argv ...string) (sshclient.Result, error) {
-	cmd := strings.Join(argv, " ")
-	s.log = append(s.log, fmt.Sprintf("%d %s", s.number, cmd))
-	if strings.Contains(cmd, testSecret) {
+	raw := strings.Join(argv, " ")
+	s.log = append(s.log, fmt.Sprintf("%d %s", s.number, raw))
+	if strings.Contains(raw, testSecret) {
 		s.t.Fatal("secret in argv")
 	}
-	cmd = strings.TrimPrefix(cmd, "sudo -n -- ")
-	if s.drop && s.number == 1 && cmd == removeSecret || s.fail != "" && s.fail != secretPath && strings.Contains(cmd, s.fail) {
-		status := 1
+	cmd := strings.TrimPrefix(raw, "sudo -n -- ")
+	if s.drop && s.number == 1 && cmd == removeSecret || s.fail != "" && s.fail != secretPath && strings.Contains(raw, s.fail) {
+		status := s.failCode
 		if s.drop {
 			status = -1
 		}
@@ -152,8 +155,10 @@ func (s *session) Run(ctx context.Context, argv ...string) (sshclient.Result, er
 	}
 	out := s.output[cmd]
 	switch {
+	case raw == "sudo -n -- id -u":
+		out = s.output[raw]
 	case cmd == "id -u":
-		out = "0"
+		out = fmt.Sprint(s.loginUID)
 		if s.number >= 3 {
 			out = "1000"
 		}
@@ -242,6 +247,7 @@ func TestBootstrap(t *testing.T) {
 			m.mode = mode
 			if mode == "socket" {
 				m.opts.SSH.User = "ubuntu"
+				m.loginUID = 1000
 				m.output["cat /etc/os-release"] = "ID=ubuntu\nVERSION_ID=24.04"
 			}
 			out := m.run("")
@@ -266,9 +272,9 @@ func TestBootstrap(t *testing.T) {
 				t.Fatal("missing nftables drop-in include")
 			}
 			if mode == "socket" {
-				m.sequence("sudo -n -- id -u", "sh ubuntu noble", applyNFT, "sh -ec systemctl disable --now ssh.socket\nsystemctl stop ssh.service", "dial 3")
+				m.sequence("1 id -u", "1 sudo -n -- true", "sudo -n -- id -u", "sh ubuntu noble", applyNFT, "sh -ec systemctl disable --now ssh.socket\nsystemctl stop ssh.service", "dial 3")
 			} else {
-				m.forbid("disable --now ssh.socket")
+				m.forbid("disable --now ssh.socket", "1 sudo ")
 				m.sequence("sh debian trixie", applyNFT, "enable ssh.service", "reload-or-restart ssh.service", "dial 3")
 			}
 			m.sequence("dial 3 ops@"+ip, "3 sudo -n -- ss -H", "3 sudo -n -- /usr/sbin/sshd -T", "3 cat /etc/systemd", "3 sudo -n -- "+firewall, "3 systemctl --failed", "3 sudo -n -- flock", "close 3", "close 1")
@@ -294,6 +300,101 @@ func TestBootstrap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBootstrapUIDZero(t *testing.T) {
+	m := newHost(t)
+	m.opts.SSH.User = "admin"
+	m.run("")
+	m.sequence("1 id -u", "1 cat /etc/os-release", packages, join, "2 "+probe, stop)
+	m.forbid("1 sudo ")
+}
+
+func TestSudoPreflightFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		code int
+	}{
+		{"missing sudo", 127},
+		{"password required", 1},
+		{"sudo runs as non-root", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newHost(t)
+			m.opts.SSH.User, m.loginUID = "debian", 1000
+			want := []string{"dial 1 debian@example.org", "1 id -u", "1 sudo -n -- true"}
+			if tc.code != 0 {
+				m.fail, m.failCode = "sudo -n -- true", tc.code
+			} else {
+				m.output["sudo -n -- id -u"] = "1001"
+				want = append(want, "1 sudo -n -- id -u")
+			}
+			m.run("root@example.org or install sudo and grant passwordless sudo to debian")
+			if !slices.Equal(m.log, append(want, "close 1")) {
+				t.Fatalf("unexpected preflight actions: %q", m.log)
+			}
+		})
+	}
+}
+
+func TestSudoBootstrap(t *testing.T) {
+	for _, user := range []string{"ops", "ubuntu"} {
+		t.Run(user, func(t *testing.T) {
+			m := newHost(t)
+			m.opts.SSH.User, m.loginUID = "ubuntu", 1000
+			m.opts.User = user
+			m.opts.AuthKeyFile = filepath.Join(t.TempDir(), "key")
+			put(t, m.opts.AuthKeyFile, testSecret+"\n")
+			t.Setenv("FAIRTAIL_TS_AUTHKEY", "")
+			m.run("")
+			for _, action := range m.log {
+				if strings.HasPrefix(action, "1 ") && action != "1 id -u" && !strings.HasPrefix(action, "1 sudo -n -- ") {
+					t.Fatalf("unelevated bootstrap command: %q", action)
+				}
+			}
+			m.sequence("1 id -u", "1 sudo -n -- true", "1 sudo -n -- id -u",
+				account+" sh "+user, "runuser -u "+user+" -- sh -ec "+authorizedKeys+" sh "+publicKey,
+				"secret "+secretPath, join, removeSecret, "dial 2 "+user+"@"+ip, "2 "+probe, "close 2",
+				snapshot, "write "+rollbackDir+"/restore.sh", arm, checkTimer, testSSH, checkNFT, applyNFT,
+				"dial 3 "+user+"@"+ip, "3 sudo -n -- "+firewall, "3 systemctl --failed", "3 sudo -n -- flock", "close 3", "close 1")
+			m.sequence("3 systemctl --failed", stop)
+			if m.writes["/etc/sudoers.d/fairtail-"+user+".tmp"] != user+" ALL=(ALL:ALL) NOPASSWD: ALL\n" {
+				t.Fatal("incorrect sudoers rule")
+			}
+			config := m.writes[rollbackDir+"/new-00-fairtail.conf"]
+			for _, line := range []string{"AllowUsers " + user, "PermitRootLogin no", "ListenAddress " + ip} {
+				if !strings.Contains(config, line+"\n") {
+					t.Errorf("missing %q in SSH configuration", line)
+				}
+			}
+		})
+	}
+}
+
+func TestSudoCleanupAfterInterruptedWrite(t *testing.T) {
+	m := newHost(t)
+	m.opts.SSH.User, m.loginUID = "admin", 1000
+	m.fail, m.drop = secretPath, true
+	m.run("temporary Tailscale key")
+	m.sequence("1 sudo -n -- systemd-run --unit=fairtail-auth-cleanup", "secret "+secretPath,
+		"dial 2 admin@example.org", "2 sudo -n -- "+removeSecret, "2 sudo -n -- systemctl stop fairtail-auth-cleanup.timer")
+	m.forbid(join, arm)
+}
+
+func TestSudoBootstrapFailedProofs(t *testing.T) {
+	m := newHost(t)
+	m.opts.SSH.User, m.loginUID, m.opts.User = "ubuntu", 1000, "ubuntu"
+	m.fail = probe
+	m.run("Public SSH and firewall were not changed.")
+	m.sequence("dial 2 ubuntu@"+ip, "2 "+probe, "close 2", "close 1")
+	m.forbid(snapshot, arm, testSSH, applyNFT)
+
+	m = newHost(t)
+	m.opts.SSH.User, m.loginUID, m.opts.User = "ubuntu", 1000, "ubuntu"
+	m.drift = true
+	m.run("rollback timer will restore access")
+	m.sequence("2 "+probe, arm, checkTimer, applyNFT, "dial 3 ubuntu@"+ip, "3 systemctl --failed", "close 3", "close 1")
+	m.forbid(stop, "reset-failed", "rm -rf -- "+rollbackDir)
 }
 
 func TestFreshHostNFT(t *testing.T) {

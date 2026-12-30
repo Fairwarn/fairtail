@@ -61,6 +61,16 @@ func TestBrowserJoin(t *testing.T) {
 	}
 }
 
+func TestSudoBrowserJoin(t *testing.T) {
+	m := newHost(t)
+	t.Setenv("FAIRTAIL_TS_AUTHKEY", "")
+	m.opts.AllowBrowser = true
+	m.opts.SSH.User, m.loginUID = "debian", 1000
+	m.run("")
+	m.sequence("1 sudo -n -- tailscale up --timeout=5m0s --advertise-tags=tag:web", probe, arm, stop)
+	m.forbid("--auth-key", "secret ")
+}
+
 func TestFinish(t *testing.T) {
 	var out bytes.Buffer
 	b := bootstrap{out: &out}
