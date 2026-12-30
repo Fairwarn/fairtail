@@ -6,7 +6,7 @@
   </picture>
 </p>
 <p align="center">
-  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.2.0</code>
+  <a href="LICENSE">MIT License</a> · Go 1.27.5+ · Zero Telemetry · <code>v0.2.1</code>
 </p>
 
 Fairtail locks down a fresh Debian or Ubuntu VPS so only your Tailscale devices can reach it.
@@ -27,7 +27,7 @@ Put it somewhere on your PATH as `fairtail`.
 Or install with Go 1.27.5 or later.
 
 ```sh
-go install github.com/Fairwarn/fairtail/cmd/fairtail@v0.2.0
+go install github.com/Fairwarn/fairtail/cmd/fairtail@v0.2.1
 ```
 
 ## Quickstart
