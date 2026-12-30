@@ -29,14 +29,21 @@ restore_file /etc/systemd/system/ssh.service.d/wait-for-tailscale.conf || status
 /usr/sbin/nft -f rules.nft || status=1
 systemctl daemon-reload || status=1
 restore_enabled nftables.service || status=1
+if ! grep -qx LoadState=not-found ssh.socket; then
+    systemctl stop ssh.socket || status=1
+fi
+(
+    set -e
+# STOP_SSHD
+)
+if [ "$?" -ne 0 ]; then status=1; fi
 restore_enabled ssh.service || status=1
 restore_enabled ssh.socket || status=1
 if grep -qx ActiveState=active ssh.socket; then
-    systemctl stop ssh.service || status=1
-    systemctl restart ssh.socket || status=1
+    systemctl start ssh.socket || status=1
 fi
 if grep -qx ActiveState=active ssh.service || ! systemctl is-active --quiet ssh.socket; then
-    systemctl restart ssh.service || status=1
+    systemctl start ssh.service || status=1
 fi
 if [ "$status" = 0 ]; then
     rm -rf /run/fairtail-rollback

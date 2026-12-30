@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Fairwarn/fairtail/internal/render"
+	"github.com/Fairwarn/fairtail/internal/up/scripts"
 )
 
 func shell(t *testing.T, script string, args ...string) string {
@@ -77,7 +78,7 @@ func TestRestoreScript(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("ROOT", root)
 			t.Setenv("MODE", mode)
-			replace := strings.NewReplacer("/etc/", "$ROOT/etc/", rollbackDir, "$ROOT/snapshot", "/usr/sbin/nft", "fake_nft", "systemctl", "fake_systemctl")
+			replace := strings.NewReplacer("/sys/", "$ROOT/sys/", "/run/sshd", "$ROOT/run/sshd", "-o root -g root", "", "/etc/", "$ROOT/etc/", rollbackDir, "$ROOT/snapshot", "/usr/sbin/nft", "fake_nft", "systemctl", "fake_systemctl")
 			const stubs = `
 fake_systemctl() {
     echo "$*" >>"$ROOT/log"
@@ -127,6 +128,9 @@ fake_nft() {
 				}
 			}
 			shell(t, stubs+replace.Replace(restore))
+			if info, err := os.Stat(root + "/run/sshd"); err != nil || !info.IsDir() {
+				t.Fatal("missing SSH runtime directory", err)
+			}
 			for _, file := range files {
 				if mode == "socket" {
 					if readFile(t, root+file.Path) != "old" {
@@ -149,7 +153,7 @@ fake_nft() {
 				}
 			}
 			log := readFile(t, root+"/log")
-			for _, cmd := range []string{"daemon-reload", "enable ssh." + mode, "restart ssh." + mode, "disable nftables.service"} {
+			for _, cmd := range []string{"daemon-reload", "enable ssh." + mode, "stop ssh.socket", "stop ssh.service", "start ssh." + mode, "disable nftables.service"} {
 				if !strings.Contains(log, cmd) {
 					t.Errorf("%s missing from %s", cmd, log)
 				}
@@ -275,5 +279,42 @@ func TestPrepareDropIns(t *testing.T) {
 		if err != nil || info.Mode().Perm() != mode {
 			t.Fatal(path, info, err)
 		}
+	}
+}
+
+func TestStandaloneSSH(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ROOT", root)
+	put(t, root+"/sys/fs/cgroup/system.slice/ssh.service/cgroup.procs", "11\n12\n13\n14\n15\n")
+	put(t, root+"/proc/11/cmdline", "/usr/sbin/sshd\x00-D\x00")
+	put(t, root+"/proc/12/cmdline", "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups\x00")
+	put(t, root+"/proc/13/cmdline", "sshd: ops@pts/0\x00")
+	put(t, root+"/proc/14/cmdline", "sh\x00-c\x00/usr/sbin/sshd -D\x00")
+	put(t, root+"/proc/15/cmdline", "/usr/sbin/sshd\x00-t\x00")
+	put(t, root+"/proc/16/cmdline", "/usr/sbin/sshd\x00-D\x00")
+	script := strings.NewReplacer("/sys/", "$ROOT/sys/", "/proc/", "$ROOT/proc/", "/run/sshd", "$ROOT/run/sshd", "kill -", "signal_pid -").Replace(scripts.StandaloneSSH)
+	got := shell(t, `
+systemctl() { echo "$*"; }
+signal_pid() {
+    echo "$*"
+    if [ "$2" = 11 ]; then printf 'sshd: ops@pts/1' >"$ROOT/proc/11/cmdline"; fi
+}
+sleep() { echo "wait $1"; }
+install() { echo "$*" | sed "s|$ROOT||"; }
+`+script)
+	const want = `disable --now ssh.socket
+stop ssh.service
+-TERM 11
+-TERM 12
+wait 1
+wait 1
+wait 1
+-KILL 12
+-d -m 0755 -o root -g root /run/sshd
+enable ssh.service
+start ssh.service
+is-active --quiet ssh.service`
+	if got != want {
+		t.Fatalf("unexpected transition:\n%s", got)
 	}
 }
