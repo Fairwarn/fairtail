@@ -49,6 +49,19 @@ func TestHostKeyAlgorithms(t *testing.T) {
 		t.Fatal(err)
 	}
 	r, ec := signer(t, rsaKey), signer(t, ecKey)
+	t.Run("unknown host prefers Ed25519", func(t *testing.T) {
+		s := startServer(t, nil, r, ec)
+		s.setKnownHosts(t, "")
+		var got string
+		s.cfg.TrustUnknownHost = func(_ string, _ net.Addr, key ssh.PublicKey) (bool, error) {
+			got = key.Type()
+			return true, nil
+		}
+		s.dial(t)
+		if got != ssh.KeyAlgoED25519 {
+			t.Fatalf("TrustUnknownHost received %q, want %q", got, ssh.KeyAlgoED25519)
+		}
+	})
 	t.Run("Ed25519", func(t *testing.T) {
 		startServer(t, nil, r, ec).dial(t)
 	})

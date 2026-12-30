@@ -238,6 +238,15 @@ func knownHostAlgorithms(addr string, check ssh.HostKeyCallback) ([]string, erro
 	if !errors.As(err, &matches) {
 		return nil, err
 	}
+	// Match OpenSSH's raw key order for first contact. Matching CA entries
+	// also appear in Want and need certificate negotiation below.
+	if len(matches.Want) == 0 {
+		return []string{
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521,
+			ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA,
+		}, nil
+	}
 	pinned := make(map[string]bool)
 	var file string
 	var authorities map[int]bool
