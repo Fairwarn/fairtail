@@ -15,7 +15,8 @@ your previous SSH and firewall settings after 75 seconds if the final connection
 
 ## What you need
 
-- A fresh Debian 12, Debian 13, or Ubuntu 24.04 VPS with root SSH access.
+- A fresh Debian 12, Debian 13, or Ubuntu 24.04 VPS with SSH access as
+  `root` or a user who can run `sudo` without a password.
 - A [Tailscale account](https://tailscale.com/) and a laptop signed in to it.
   The free personal plan works.
 
@@ -40,12 +41,15 @@ Run this on your laptop. Replace `203.0.113.10` with your VPS's public IP addres
 fairtail up root@203.0.113.10
 ```
 
+If your VPS uses `ubuntu`, run `fairtail up ubuntu@203.0.113.10`.
+Add `--user ubuntu` to keep that login instead of creating `ops`.
+
 - Fairtail finds your SSH key or offers to create one. On first contact, it asks you
   to confirm the server fingerprint. Check it against your VPS provider's console.
 - Fairtail prints a Tailscale link. Open it in your browser and click **Connect**
   to add the VPS to your network.
-- Fairtail signs in over Tailscale as your new admin user, `ops`. Only then does it
-  close public SSH on port 22 and test the private connection again.
+- Fairtail signs in over Tailscale as your admin user (`ops` by default).
+  Only then does it close public SSH on port 22 and test the private connection again.
 
 ### 2. Connect over Tailscale
 

@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -281,12 +282,11 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s", ErrUsage, b.diagnostic(err))
 	}
-	b.host = remote{runner: r, sudo: b.SSH.User != "root"}
-	read := b.host.reader(ctx)
-	uid, err := read("id", "-u")
-	if err != nil || strings.TrimSpace(uid) != "0" {
-		return errors.New("root or passwordless sudo required")
+	b.host = remote{runner: r}
+	if err := b.checkPrivileges(ctx); err != nil {
+		return err
 	}
+	read := b.host.reader(ctx)
 	b.profile, err = osprofile.Detect(read)
 	if err != nil {
 		return err
@@ -317,6 +317,28 @@ func (b *bootstrap) preflight(ctx context.Context) error {
 		b.tailSSH.PinHostKey(verified.HostKey())
 	}
 	return nil
+}
+
+func (b *bootstrap) checkPrivileges(ctx context.Context) error {
+	// Check the login itself first. Minimal images may not have sudo yet.
+	raw, err := b.host.read(ctx, "id", "-u")
+	uid, parseErr := strconv.ParseUint(strings.TrimSpace(raw), 10, 32)
+	if err != nil || parseErr != nil {
+		return errors.New("cannot check root or sudo access: id -u failed")
+	}
+	if uid == 0 {
+		return nil
+	}
+
+	// A sudo rule may allow true alone or default to a non-root account.
+	b.host.sudo = true
+	if err := b.host.run(ctx, "true"); err == nil {
+		elevated, err := b.host.read(ctx, "id", "-u")
+		if err == nil && strings.TrimSpace(elevated) == "0" {
+			return nil
+		}
+	}
+	return fmt.Errorf("connect as root@%s or install sudo and grant passwordless sudo to %s", b.SSH.Host, b.SSH.User)
 }
 
 func (b *bootstrap) diagnostic(err error) string {
