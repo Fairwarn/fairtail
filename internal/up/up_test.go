@@ -266,7 +266,7 @@ func TestBootstrap(t *testing.T) {
 				t.Fatal("missing nftables drop-in include")
 			}
 			if mode == "socket" {
-				m.sequence("sudo -n -- id -u", "sh ubuntu noble", applyNFT, "disable --now ssh.socket", "enable ssh.service", "restart ssh.service", "dial 3")
+				m.sequence("sudo -n -- id -u", "sh ubuntu noble", applyNFT, "sh -ec systemctl disable --now ssh.socket\nsystemctl stop ssh.service", "dial 3")
 			} else {
 				m.forbid("disable --now ssh.socket")
 				m.sequence("sh debian trixie", applyNFT, "enable ssh.service", "reload-or-restart ssh.service", "dial 3")

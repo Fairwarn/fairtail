@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"github.com/Fairwarn/fairtail/internal/render"
+	"github.com/Fairwarn/fairtail/internal/up/scripts"
 )
 
 //go:embed scripts/snapshot.sh
 var snapshot string
 
 //go:embed scripts/restore.sh
-var restore string
+var restoreTemplate string
+
+var restore = strings.Replace(restoreTemplate, "# STOP_SSHD", scripts.StopSSHD, 1)
 
 const rollbackDir = "/run/fairtail-rollback"
 
@@ -155,12 +158,11 @@ func (b *bootstrap) lockdown(ctx context.Context) error {
 		{"/usr/sbin/nft", "-f", "/etc/nftables.conf"},
 		{"systemctl", "enable", "nftables.service"},
 	}
-	action := "reload-or-restart"
 	if b.socket {
-		commands = append(commands, []string{"systemctl", "disable", "--now", "ssh.socket"})
-		action = "restart"
+		commands = append(commands, []string{"sh", "-ec", scripts.StandaloneSSH})
+	} else {
+		commands = append(commands, []string{"systemctl", "enable", "ssh.service"}, []string{"systemctl", "reload-or-restart", "ssh.service"})
 	}
-	commands = append(commands, []string{"systemctl", "enable", "ssh.service"}, []string{"systemctl", action, "ssh.service"})
 	for _, argv := range commands {
 		if err := b.host.guarded(ctx, b.stage, argv...); err != nil {
 			return b.rollbackError(err)

@@ -95,12 +95,13 @@ sysctl -p /etc/sysctl.d/99-fairtail.conf
 if systemctl is-active --quiet systemd-resolved; then systemctl restart systemd-resolved; fi
 systemctl enable unattended-upgrades.service
 systemctl daemon-reload
-systemctl enable ssh.service
 recover_ssh=yes
 if systemctl is-active --quiet ssh.socket || systemctl is-enabled --quiet ssh.socket; then
-    systemctl disable --now ssh.socket
+{{.StandaloneSSH}}
+else
+    systemctl enable ssh.service
+    systemctl restart ssh.service
 fi
-systemctl restart ssh.service
 nft -f /etc/nftables.conf
 systemctl enable nftables.service
 ready=yes

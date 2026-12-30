@@ -54,9 +54,9 @@ write_files:
 		write("/run/fairtail-cloud-init"+f.Path, "0644", f.Content)
 	}
 	script, err := execute("cloud-init.sh", struct {
-		APT, Packages, Tailscale, SSH, Tag, User, Key string
-		Paths                                         []string
-	}{scripts.APT, scripts.Packages, scripts.Tailscale, ssh, tag, config.User, key, paths})
+		APT, Packages, Tailscale, SSH, StandaloneSSH, Tag, User, Key string
+		Paths                                                        []string
+	}{scripts.APT, scripts.Packages, scripts.Tailscale, ssh, scripts.StandaloneSSH, tag, config.User, key, paths})
 	if err != nil {
 		return "", err
 	}

@@ -181,7 +181,7 @@ func TestCloudBootstrap(t *testing.T) {
 		} else if tc.fail != "nokey" {
 			put("/home/.ssh/authorized_keys", publicKey)
 		}
-		local := strings.NewReplacer(stagePath+"/etc/", dir+stagePath+"/etc/", "/etc/", dir+"/etc/", "/run/", dir+"/run/", bootstrap, dir+bootstrap).Replace(script)
+		local := strings.NewReplacer("/sys/", dir+"/sys/", "-o root -g root", "", stagePath+"/etc/", dir+stagePath+"/etc/", "/etc/", dir+"/etc/", "/run/", dir+"/run/", bootstrap, dir+bootstrap).Replace(script)
 		stubs := `
 getent() {
     case "$FAIL" in
@@ -197,7 +197,10 @@ stat() { echo 0:0:600; }
 shred() { rm -f "$2"; }
 sed() { echo bookworm; }
 dpkg_query() { echo 'install ok installed'; }
-systemctl() { echo "$*" >>trace; [ "$FAIL:$*" != "enable:enable nftables.service" ]; }
+systemctl() {
+    if [ "$*" = "stop ssh.service" ]; then rmdir run/sshd; fi
+    if [ "$*" = "start ssh.service" ]; then test -d run/sshd || return 1; fi
+    echo "$*" >>trace; [ "$FAIL:$*" != "enable:enable nftables.service" ]; }
 timeout() { shift; "$@"; }
 tailscale() {
     if [ "$1" = up ]; then [ "$FAIL" != join ]; else echo "$IP"; fi
@@ -214,6 +217,9 @@ nft() { echo "$*" >>trace; [ "$FAIL" != check ]; }
 		trace, _ := os.ReadFile(dir + "/trace")
 		if (err == nil) != (tc.last == "enable nftables.service" || tc.fail == "rerun") || !strings.HasSuffix(strings.TrimSpace(string(trace)), strings.ReplaceAll(tc.last, "/etc/", dir+"/etc/")) || (tc.last == "" && len(trace) > 0) {
 			t.Fatalf("%+v: %v %s %s", tc, err, output, trace)
+		}
+		if tc.last == "enable nftables.service" && !strings.Contains(string(trace), "disable --now ssh.socket\nstop ssh.service\nenable ssh.service\nstart ssh.service\nis-active --quiet ssh.service") {
+			t.Fatal(string(trace))
 		}
 		if tc.last != "enable nftables.service" {
 			for _, path := range []string{ssh, wait, "/etc/nftables.conf"} {
