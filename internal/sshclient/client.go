@@ -129,25 +129,30 @@ func Dial(ctx context.Context, cfg Config) (*Client, error) {
 	return &Client{conn: ssh.NewClient(conn, channels, requests), timeout: cfg.CommandTimeout, hostKey: hostKey}, nil
 }
 
-func (cfg Config) verifier(ctx context.Context, addr string) (ssh.HostKeyCallback, []string, error) {
-	if cfg.HostKeyCallback != nil {
-		return cfg.HostKeyCallback, cfg.HostKeyAlgorithms, nil
-	}
+func (cfg Config) knownHosts(allowMissing bool) (ssh.HostKeyCallback, string, error) {
 	files := cfg.KnownHostsFiles
 	if len(files) == 0 {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil, err
+			return nil, "", err
 		}
 		files = []string{filepath.Join(home, ".ssh", "known_hosts")}
 	}
 	check, err := loadKnownHosts(files)
-	if cfg.TrustUnknownHost != nil && errors.Is(err, os.ErrNotExist) {
+	if allowMissing && errors.Is(err, os.ErrNotExist) {
 		// Only the writable destination may be missing. Check all other files.
 		if _, statErr := os.Stat(files[0]); errors.Is(statErr, os.ErrNotExist) {
 			check, err = loadKnownHosts(files[1:])
 		}
 	}
+	return check, files[0], err
+}
+
+func (cfg Config) verifier(ctx context.Context, addr string) (ssh.HostKeyCallback, []string, error) {
+	if cfg.HostKeyCallback != nil {
+		return cfg.HostKeyCallback, cfg.HostKeyAlgorithms, nil
+	}
+	check, path, err := cfg.knownHosts(cfg.TrustUnknownHost != nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("load known_hosts (add a verified host key before connecting): %w", err)
 	}
@@ -168,7 +173,6 @@ func (cfg Config) verifier(ctx context.Context, addr string) (ssh.HostKeyCallbac
 		if !errors.As(err, &mismatch) {
 			return err
 		}
-		fp := ssh.FingerprintSHA256(key)
 		if len(mismatch.Want) == 0 {
 			if cfg.TrustUnknownHost != nil {
 				approve, err := cfg.TrustUnknownHost(addr, remote, key)
@@ -181,18 +185,49 @@ func (cfg Config) verifier(ctx context.Context, addr string) (ssh.HostKeyCallbac
 				if err := ctx.Err(); err != nil {
 					return err
 				}
-				if err := saveHostKey(files[0], addr, key); err != nil {
+				if err := saveHostKey(path, addr, key); err != nil {
 					return fmt.Errorf("save known_hosts: %w", err)
 				}
 				// Never prompt again on a rekey.
 				check = ssh.FixedHostKey(key)
 				return nil
 			}
-			return fmt.Errorf("unknown host key for %s: verify %s independently before adding it to %s: %w", addr, fp, files[0], err)
+			return fmt.Errorf("unknown host key for %s: verify %s independently before adding it to %s: %w", addr, ssh.FingerprintSHA256(key), path, err)
 		}
-		old := mismatch.Want[0]
-		return fmt.Errorf("host key changed for %s: verify %s independently before updating %s:%d: %w", addr, fp, old.Filename, old.Line, err)
+		return hostKeyChanged(addr, key, mismatch)
 	}, algorithms, nil
+}
+
+func hostKeyChanged(addr string, key ssh.PublicKey, mismatch *knownhosts.KeyError) error {
+	old := mismatch.Want[0]
+	return fmt.Errorf("host key changed for %s: verify %s independently before updating %s:%d: %w", addr, ssh.FingerprintSHA256(key), old.Filename, old.Line, mismatch)
+}
+
+// SaveVerifiedHostKey records an already verified key under a new address.
+// Always consult known_hosts, even if the connection used a pinned key.
+func (cfg Config) SaveVerifiedHostKey(host string, key ssh.PublicKey) error {
+	check, path, err := cfg.knownHosts(true)
+	if err != nil {
+		return err
+	}
+	port := cfg.Port
+	if port == 0 {
+		port = 22
+	}
+	addr := net.JoinHostPort(strings.ToLower(host), strconv.Itoa(port))
+	err = check(addr, &net.TCPAddr{}, key)
+	// Certificates must be trusted via their authority for this address.
+	if _, cert := key.(*ssh.Certificate); cert {
+		return err
+	}
+	var mismatch *knownhosts.KeyError
+	if !errors.As(err, &mismatch) {
+		return err
+	}
+	if len(mismatch.Want) != 0 {
+		return hostKeyChanged(addr, key, mismatch)
+	}
+	return saveHostKey(path, addr, key)
 }
 
 func saveHostKey(path, addr string, key ssh.PublicKey) error {

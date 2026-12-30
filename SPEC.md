@@ -111,6 +111,9 @@ use identical templates.
    Tailscale and run all the checks below. Only after every check passes,
    stop the timer and delete the rollback directory. On failure or
    disconnect, leave the timer and snapshots intact for automatic recovery.
+   After disarming rollback, save the verified Tailscale IP host key in
+   `~/.ssh/known_hosts` or the file specified by `--known-hosts`. Warn and
+   leave the file unchanged if the address has a conflicting key.
 8. **Print policy.** Show the HuJSON snippet for `--port` (22 by default) and its tests.
 
 ### Configuration applied in step 6
